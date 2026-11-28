@@ -1108,6 +1108,19 @@ async function init() {
   await waitForTelegram(4000);
   captureTelegram();
   setupTelegram();
+  const publicCode = new URLSearchParams(location.search).get('dss_id');
+  if (publicCode) {
+    try {
+      const publicData = await api('/api/id/' + encodeURIComponent(publicCode), {}, false);
+      document.getElementById('topbar').innerHTML = '<div class="brand"><div class="logo">DSS</div><div><div class="brand-name">DEAD SMOKE STORE</div><div class="brand-sub">Публичный участник</div></div></div>';
+      document.getElementById('bottomnav').hidden = true;
+      content.innerHTML = renderPublicDss(publicData);
+    } catch (error) {
+      document.getElementById('bottomnav').hidden = true;
+      content.innerHTML = '<div class="empty">Публичный DSS ID не найден или скрыт владельцем.</div>';
+    }
+    return;
+  }
   if (!initData) {
     document.getElementById('topbar').innerHTML = '<div class="brand"><div class="logo">DSS</div><div><div class="brand-name">DEAD SMOKE STORE</div><div class="brand-sub">Telegram Mini App</div></div></div>';
     document.getElementById('bottomnav').hidden = true;
@@ -1117,11 +1130,6 @@ async function init() {
   try {
     state.user = await api('/api/auth', { method: 'POST' }, false);
     if (state.user.is_banned) { render(); return; }
-    const publicCode = new URLSearchParams(location.search).get('dss_id');
-    if (publicCode) {
-      try { const publicData = await api('/api/id/' + encodeURIComponent(publicCode), {}, false); document.getElementById('bottomnav').hidden = true; content.innerHTML = renderPublicDss(publicData); return; }
-      catch (error) { document.getElementById('bottomnav').hidden = true; content.innerHTML = '<div class="empty">Публичный DSS ID не найден или скрыт владельцем.</div>'; return; }
-    }
     await loadBase();
     render();
   } catch (error) {
