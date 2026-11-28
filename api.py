@@ -2780,7 +2780,7 @@ async def dss_id_public(public_code: str):
         cosmetics = await _public_club_cosmetics(session, [identity.user_id])
         return {"public_code": identity.public_code, "display_name": record.username or "DSS Member",
             "level": levels[level_index]["title"], "orders_count": int(club["orders"]),
-            "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {})}
+            "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {}), "bot_username": bot.BOT_USERNAME}
 
 
 @app.get("/api/admin/analytics/customers")
