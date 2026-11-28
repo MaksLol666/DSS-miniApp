@@ -38,6 +38,12 @@ async def init_db() -> None:
                     "requirement_level": "VARCHAR(16) NOT NULL DEFAULT 'MEMBER'",
                     "image_url": "VARCHAR(512) NOT NULL DEFAULT ''",
                 },
+                "support_tickets": {
+                    "user_message_ids": "TEXT NOT NULL DEFAULT '[]'",
+                    "admin_message_ids": "TEXT NOT NULL DEFAULT '[]'",
+                    "user_bot_message_ids": "TEXT NOT NULL DEFAULT '[]'",
+                    "admin_bot_message_ids": "TEXT NOT NULL DEFAULT '[]'",
+                },
             }
             for table, columns_to_add in migrations.items():
                 result = await connection.exec_driver_sql(f"PRAGMA table_info({table})")
@@ -99,6 +105,10 @@ async def init_db() -> None:
         else:
             postgres_migrations = [
                 "ALTER TABLE club_cosmetics ADD COLUMN IF NOT EXISTS image_url VARCHAR(512) NOT NULL DEFAULT ''",
+                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS user_message_ids TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS admin_message_ids TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS user_bot_message_ids TEXT NOT NULL DEFAULT '[]'",
+                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS admin_bot_message_ids TEXT NOT NULL DEFAULT '[]'",
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_qty INTEGER NOT NULL DEFAULT 1",
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS image_urls VARCHAR(4096) NOT NULL DEFAULT '[]'",
                 "ALTER TABLE products ADD COLUMN IF NOT EXISTS cost_price FLOAT",
