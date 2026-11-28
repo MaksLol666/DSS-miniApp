@@ -27,7 +27,7 @@ from config import (
     REFERRAL_BONUS_PERCENT, REFERRAL_MILESTONE, REFERRAL_MILESTONE_DISCOUNT,
 )
 from database.db import SessionLocal, engine, init_db
-from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon
+from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon, SupportTicket, SupportMessage, DssIdentity
 from image_utils import optimize_product_image
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -2620,6 +2620,226 @@ async def club_season(user: dict = Depends(current_user)):
         "earned_rewards": [{"season": r.season_number, "key": r.reward_key, "title": r.title, "rank": r.rank}
                            for r in rewards],
     }
+
+
+
+def _ticket_payload(ticket: SupportTicket, messages: list[SupportMessage]) -> dict:
+    return {"id": ticket.id, "subject": ticket.subject, "status": ticket.status,
+        "created_at": ticket.created_at.isoformat() if ticket.created_at else "",
+        "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else "",
+        "messages": [{"id": msg.id, "sender_id": msg.sender_id, "is_admin": bool(msg.is_admin),
+            "text": msg.text, "created_at": msg.created_at.isoformat() if msg.created_at else ""}
+            for msg in messages]}
+
+
+async def _ensure_dss_identity(session, user_id: int) -> DssIdentity:
+    identity = await session.get(DssIdentity, user_id)
+    if identity:
+        return identity
+    for _ in range(5):
+        code = "DSS-" + secrets.token_hex(4).upper()
+        if not (await session.execute(select(DssIdentity.user_id).where(DssIdentity.public_code == code))).first():
+            identity = DssIdentity(user_id=user_id, public_code=code, public_enabled=False, showcase_keys="[]")
+            session.add(identity)
+            await session.flush()
+            return identity
+    raise HTTPException(503, "Не удалось создать DSS ID. Попробуй ещё раз.")
+
+
+@app.get("/api/support/tickets")
+async def support_tickets(user: dict = Depends(current_user)):
+    async with SessionLocal() as session:
+        tickets = (await session.execute(select(SupportTicket).where(
+            SupportTicket.user_id == user["id"]
+        ).order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc()).limit(30))).scalars().all()
+        result = []
+        for ticket in tickets:
+            messages = (await session.execute(select(SupportMessage).where(
+                SupportMessage.ticket_id == ticket.id
+            ).order_by(SupportMessage.created_at, SupportMessage.id))).scalars().all()
+            result.append(_ticket_payload(ticket, messages))
+        return result
+
+
+@app.post("/api/support/tickets")
+async def support_ticket_create(data: dict, user: dict = Depends(current_user)):
+    subject = str(data.get("subject") or "Обращение в поддержку").strip()[:120]
+    message = str(data.get("text") or "").strip()
+    if not message or len(message) > 4000:
+        raise HTTPException(400, "Сообщение должно содержать от 1 до 4000 символов.")
+    async with SessionLocal() as session:
+        ticket = SupportTicket(user_id=user["id"], subject=subject or "Обращение в поддержку", status="open")
+        session.add(ticket)
+        await session.flush()
+        session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=False, text=message))
+        await session.commit()
+        return {"ok": True, "ticket_id": ticket.id}
+
+
+@app.post("/api/support/tickets/{ticket_id}/messages")
+async def support_ticket_message(ticket_id: int, data: dict, user: dict = Depends(current_user)):
+    message = str(data.get("text") or "").strip()
+    if not message or len(message) > 4000:
+        raise HTTPException(400, "Сообщение должно содержать от 1 до 4000 символов.")
+    async with SessionLocal() as session:
+        ticket = await session.get(SupportTicket, ticket_id)
+        if not ticket or ticket.user_id != user["id"]:
+            raise HTTPException(404, "Обращение не найдено.")
+        if ticket.status == "closed":
+            raise HTTPException(409, "Обращение закрыто. Создай новое, если вопрос остался.")
+        session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=False, text=message))
+        ticket.status = "open"
+        ticket.updated_at = datetime.utcnow()
+        await session.commit()
+    return {"ok": True}
+
+
+@app.get("/api/admin/support/tickets")
+async def admin_support_tickets(status: str = "all", user: dict = Depends(admin_user)):
+    if status not in ("all", "open", "closed"):
+        raise HTTPException(400, "Неизвестный статус обращения.")
+    async with SessionLocal() as session:
+        query = select(SupportTicket).order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc()).limit(200)
+        if status != "all":
+            query = query.where(SupportTicket.status == status)
+        tickets = (await session.execute(query)).scalars().all()
+        result = []
+        for ticket in tickets:
+            messages = (await session.execute(select(SupportMessage).where(
+                SupportMessage.ticket_id == ticket.id
+            ).order_by(SupportMessage.created_at, SupportMessage.id))).scalars().all()
+            user_record = await session.get(User, ticket.user_id)
+            payload = _ticket_payload(ticket, messages)
+            payload["user"] = {"id": ticket.user_id, "username": user_record.username if user_record else None}
+            result.append(payload)
+        return result
+
+
+@app.post("/api/admin/support/tickets/{ticket_id}/messages")
+async def admin_support_reply(ticket_id: int, data: dict, user: dict = Depends(admin_user)):
+    message = str(data.get("text") or "").strip()
+    if not message or len(message) > 4000:
+        raise HTTPException(400, "Ответ должен содержать от 1 до 4000 символов.")
+    async with SessionLocal() as session:
+        ticket = await session.get(SupportTicket, ticket_id)
+        if not ticket:
+            raise HTTPException(404, "Обращение не найдено.")
+        session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=True, text=message))
+        ticket.status = "open"
+        ticket.updated_at = datetime.utcnow()
+        await session.commit()
+    return {"ok": True}
+
+
+@app.post("/api/admin/support/tickets/{ticket_id}/close")
+async def admin_support_close(ticket_id: int, user: dict = Depends(admin_user)):
+    async with SessionLocal() as session:
+        ticket = await session.get(SupportTicket, ticket_id)
+        if not ticket:
+            raise HTTPException(404, "Обращение не найдено.")
+        ticket.status = "closed"
+        ticket.updated_at = datetime.utcnow()
+        await session.commit()
+    return {"ok": True}
+
+
+@app.get("/api/id/me")
+async def dss_id_me(user: dict = Depends(current_user)):
+    async with SessionLocal() as session:
+        identity = await _ensure_dss_identity(session, user["id"])
+        try:
+            showcase = json.loads(identity.showcase_keys or "[]")
+        except (TypeError, ValueError):
+            showcase = []
+        await session.commit()
+        return {"public_code": identity.public_code, "public_enabled": bool(identity.public_enabled),
+            "showcase_keys": showcase}
+
+
+@app.put("/api/id/me")
+async def dss_id_update(data: dict, user: dict = Depends(current_user)):
+    enabled = bool(data.get("public_enabled", False))
+    keys = data.get("showcase_keys", [])
+    if not isinstance(keys, list) or len(keys) > 12 or any(not isinstance(key, str) or len(key) > 48 for key in keys):
+        raise HTTPException(400, "Можно выбрать не более 12 достижений.")
+    async with SessionLocal() as session:
+        identity = await _ensure_dss_identity(session, user["id"])
+        unlocked = set((await session.execute(select(ClubAchievementUnlock.achievement_key).where(
+            ClubAchievementUnlock.user_id == user["id"]
+        ))).scalars().all())
+        if any(key not in unlocked for key in keys):
+            raise HTTPException(403, "В витрину можно добавлять только полученные достижения.")
+        identity.public_enabled = enabled
+        identity.showcase_keys = json.dumps(list(dict.fromkeys(keys)), ensure_ascii=False)
+        await session.commit()
+        return {"ok": True, "public_code": identity.public_code, "public_enabled": enabled,
+            "showcase_keys": json.loads(identity.showcase_keys)}
+
+
+@app.get("/api/id/{public_code}")
+async def dss_id_public(public_code: str):
+    async with SessionLocal() as session:
+        identity = (await session.execute(select(DssIdentity).where(
+            DssIdentity.public_code == public_code.upper(), DssIdentity.public_enabled.is_(True)
+        ))).scalar_one_or_none()
+        if not identity:
+            raise HTTPException(404, "Публичный DSS ID не найден или скрыт владельцем.")
+        record = await session.get(User, identity.user_id)
+        if not record or record.is_banned:
+            raise HTTPException(404, "Профиль недоступен.")
+        club = await _club_metrics(session, identity.user_id)
+        config = await _club_config(session)
+        levels = config.get("levels", CLUB_LEVELS)
+        account = await session.get(ClubAccount, identity.user_id)
+        lifetime = int(account.lifetime_earned or 0) if account else 0
+        level_index = 0
+        for index, level in enumerate(levels):
+            if club["orders"] >= level["orders"] and lifetime >= level["points"] and club["referrals"] >= level.get("referrals", 0):
+                level_index = index
+        try:
+            keys = json.loads(identity.showcase_keys or "[]")
+        except (TypeError, ValueError):
+            keys = []
+        unlocked = set((await session.execute(select(ClubAchievementUnlock.achievement_key).where(
+            ClubAchievementUnlock.user_id == identity.user_id
+        ))).scalars().all())
+        achievement_map = {item["key"]: item for item in config.get("achievements", CLUB_ACHIEVEMENTS)}
+        achievements = [achievement_map[key] for key in keys if key in unlocked and key in achievement_map]
+        cosmetics = await _public_club_cosmetics(session, [identity.user_id])
+        return {"public_code": identity.public_code, "display_name": record.username or "DSS Member",
+            "level": levels[level_index]["title"], "orders_count": int(club["orders"]),
+            "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {})}
+
+
+@app.get("/api/admin/analytics/customers")
+async def admin_customer_analytics(period: str = "all", user: dict = Depends(admin_user)):
+    if period not in ("7d", "30d", "all"):
+        raise HTTPException(400, "Неизвестный период аналитики.")
+    since = datetime.utcnow() - timedelta(days=7 if period == "7d" else 30) if period != "all" else None
+    async with SessionLocal() as session:
+        users = (await session.execute(select(User))).scalars().all()
+        completed_query = select(Order).where(Order.status == "completed")
+        if since:
+            completed_query = completed_query.where(Order.created_at >= since)
+        orders = (await session.execute(completed_query)).scalars().all()
+        by_user = {}
+        for order in orders:
+            entry = by_user.setdefault(order.user_id, {"orders": 0, "spent": 0.0, "last_order": order.created_at})
+            entry["orders"] += 1
+            entry["spent"] += float(order.total or 0)
+            if order.created_at and (entry["last_order"] is None or order.created_at > entry["last_order"]):
+                entry["last_order"] = order.created_at
+        repeat_buyers = sum(1 for value in by_user.values() if value["orders"] >= 2)
+        active_buyers = len(by_user)
+        top = sorted(({"user_id": uid, "orders": item["orders"], "spent": round(item["spent"], 2),
+            "last_order": item["last_order"].isoformat() if item["last_order"] else ""}
+            for uid, item in by_user.items()), key=lambda item: item["spent"], reverse=True)[:10]
+        return {"period": period, "registered_users": len(users), "active_buyers": active_buyers,
+            "repeat_buyers": repeat_buyers, "repeat_rate": round(repeat_buyers / active_buyers * 100, 1) if active_buyers else 0,
+            "orders": len(orders), "revenue": round(sum(item["spent"] for item in by_user.values()), 2),
+            "avg_orders_per_buyer": round(len(orders) / active_buyers, 2) if active_buyers else 0,
+            "top_buyers": top, "no_completed_orders": len([u for u in users if u.id not in by_user])}
+
 
 
 @app.get("/api/profile")
