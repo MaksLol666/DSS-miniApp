@@ -231,6 +231,10 @@ class SupportTicket(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     subject: Mapped[str] = mapped_column(String(120), default="Обращение в поддержку")
     status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    user_message_ids: Mapped[str] = mapped_column(Text, default="[]")
+    admin_message_ids: Mapped[str] = mapped_column(Text, default="[]")
+    user_bot_message_ids: Mapped[str] = mapped_column(Text, default="[]")
+    admin_bot_message_ids: Mapped[str] = mapped_column(Text, default="[]")
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 
