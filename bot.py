@@ -405,7 +405,7 @@ async def _handle_support_user_message(message: Message):
         session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=False, text=text))
         await session.commit()
     keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Ответить", callback_data=f"support:reply:{ticket_id}"),
+        InlineKeyboardButton(text="Ответить", icon_custom_emoji_id="5443038326535759644", callback_data=f"support:reply:{ticket_id}"),
         InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
     ]])
     forwarded_text = f"💬 DSS SUPPORT #{ticket_id} · сообщение пользователя {message.from_user.id}\n\n{text[:3800]}"
@@ -698,7 +698,8 @@ def _register_handlers(dp: Dispatcher) -> None:
             await callback.answer(f"Отправь ответ по тикету #{ticket_id} следующим сообщением.")
         elif action == "close":
             result = await close_support_ticket(ticket_id)
-            ADMIN_FLOW.pop(callback.from_user.id, None)
+            if ADMIN_FLOW.get(callback.from_user.id, {}).get("ticket_id") == ticket_id:
+                ADMIN_FLOW.pop(callback.from_user.id, None)
             await callback.answer(f"Тикет закрыт. Удалено: {result['deleted']}; не удалось удалить: {result['failed']}.", show_alert=True)
 
     @dp.callback_query(F.data.startswith("adm:"))
