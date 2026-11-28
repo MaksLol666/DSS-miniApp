@@ -61,7 +61,7 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
     entities = _premium_entities(text)
     if entities and "entities" not in kwargs:
         kwargs["entities"] = entities
-    return await message.answer(text, **kwargs)
+    return await answer_with_premium(message, text, **kwargs)
 
 
 
@@ -224,7 +224,7 @@ async def _show_products(message: Message):
         ])
     buttons.append([InlineKeyboardButton(text="➕ Добавить товар", callback_data="adm:add")])
     buttons.append([InlineKeyboardButton(text="⬅️ Меню", callback_data="adm:menu")])
-    await message.answer("\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await answer_with_premium(message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
 
 
 
@@ -269,7 +269,7 @@ async def _create_product_from_flow(message: Message, flow: dict):
     async with SessionLocal() as session:
         category = await session.get(Category, int(flow["category_id"]))
         if not category:
-            await message.answer("Категория не найдена. Начни заново: /admin")
+            await answer_with_premium(message, "Категория не найдена. Начни заново: /admin")
             return
         n = (await session.execute(select(func.max(Product.number)).where(Product.category_id == category.id))).scalar() or 0
         p = Product(category_id=category.id, number=n + 1, brand=flow["brand"], flavor=flow["flavor"],
@@ -279,7 +279,7 @@ async def _create_product_from_flow(message: Message, flow: dict):
         await session.refresh(p)
     saved = await _attach_product_photos(p.id, flow.get("photo_file_ids", []))
     cost_text = f"{p.cost_price:.2f} ₽/шт." if p.cost_price is not None else "не указана"
-    await message.answer(f"✅ Товар добавлен: #{p.id}\n{p.brand} — {p.flavor}\nЦена продажи: {p.price:.0f} ₽\nЗакупка за 1 шт.: {cost_text}\nОстаток: {p.stock_qty} шт.\nФотографий: {len(saved)}", reply_markup=_admin_menu())
+    await answer_with_premium(message, f"✅ Товар добавлен: #{p.id}\n{p.brand} — {p.flavor}\nЦена продажи: {p.price:.0f} ₽\nЗакупка за 1 шт.: {cost_text}\nОстаток: {p.stock_qty} шт.\nФотографий: {len(saved)}", reply_markup=_admin_menu())
 
 
 async def _broadcast(text: str):
@@ -332,44 +332,44 @@ def _register_handlers(dp: Dispatcher) -> None:
             await session.commit()
         if new_ref and referrer_id:
             await send_message_safe(referrer_id, "🔔 По вашей ссылке пришёл новый пользователь. Бонус появится после его первой подтверждённой покупки.")
-        await message.answer("💨 DEAD SMOKE STORE\n\nКаталог, корзина, промокоды и заказы — в магазине ниже.", reply_markup=_shop_keyboard())
+        await answer_with_premium(message, "💨 DEAD SMOKE STORE\n\nКаталог, корзина, промокоды и заказы — в магазине ниже.", reply_markup=_shop_keyboard())
 
     @dp.message(Command("myid"))
     async def myid(message: Message):
         if message.from_user:
-            await message.answer(f"Твой Telegram ID: `{message.from_user.id}`", parse_mode="Markdown")
+            await answer_with_premium(message, f"Твой Telegram ID: `{message.from_user.id}`", parse_mode="Markdown")
 
     @dp.message(Command("admin"))
     async def admin(message: Message):
         if not _is_admin(message):
-            await message.answer("Эта команда доступна только администратору.")
+            await answer_with_premium(message, "Эта команда доступна только администратору.")
             return
         ADMIN_FLOW.pop(message.from_user.id, None)
-        await message.answer("👑 DEAD SMOKE STORE — управление магазином\n\nВыбери нужный раздел:", reply_markup=_admin_menu())
+        await answer_with_premium(message, "👑 DEAD SMOKE STORE — управление магазином\n\nВыбери нужный раздел:", reply_markup=_admin_menu())
 
     @dp.message(Command("stats"))
     async def stats(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
-        await message.answer(await _stats_text(), reply_markup=_admin_menu())
+        await answer_with_premium(message, await _stats_text(), reply_markup=_admin_menu())
 
     @dp.message(Command("broadcast"))
     async def broadcast_start(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
         ADMIN_FLOW[message.from_user.id] = {"step": "broadcast"}
-        await message.answer("📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
+        await answer_with_premium(message, "📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
 
     @dp.message(Command("newpromo"))
     async def newpromo(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
         args = (message.text or "").split()
         if len(args) < 4:
-            await message.answer("Формат:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n\nПример: /newpromo DSS10 percent 10 0 100\nКод можно заменить на AUTO для генерации.")
+            await answer_with_premium(message, "Формат:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n\nПример: /newpromo DSS10 percent 10 0 100\nКод можно заменить на AUTO для генерации.")
             return
         _, code, kind, amount_s, *tail = args
         try:
@@ -388,38 +388,38 @@ def _register_handlers(dp: Dispatcher) -> None:
                 else:
                     result_code = code.upper()
                     if not re.fullmatch(r"[A-Z0-9_-]{1,16}", result_code) or await session.get(Promocode, result_code):
-                        await message.answer("Код должен содержать латиницу, цифры, дефис или подчёркивание (до 16 символов) и быть уникальным.")
+                        await answer_with_premium(message, "Код должен содержать латиницу, цифры, дефис или подчёркивание (до 16 символов) и быть уникальным.")
                         return
                     session.add(Promocode(code=result_code, owner_id=owner_id, kind=kind, amount=amount, used=False, created_by="admin", max_uses=max_uses, used_count=0))
                 await session.commit()
-            await message.answer(f"✅ Промокод создан: {result_code}\nСкидка: {'−'+str(amount)+'%' if kind == 'percent' else f'−{amount:.0f} ₽'}\nВладелец: {owner_id} · активаций: {max_uses}")
+            await answer_with_premium(message, f"✅ Промокод создан: {result_code}\nСкидка: {'−'+str(amount)+'%' if kind == 'percent' else f'−{amount:.0f} ₽'}\nВладелец: {owner_id} · активаций: {max_uses}")
         except (ValueError, TypeError):
-            await message.answer("Неверные параметры. Пример: /newpromo DSS10 percent 10 0 100")
+            await answer_with_premium(message, "Неверные параметры. Пример: /newpromo DSS10 percent 10 0 100")
 
     @dp.message(Command("allpromos"))
     async def allpromos(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
         async with SessionLocal() as session:
             rows = (await session.execute(select(Promocode).where(Promocode.used.is_(False), Promocode.used_count < Promocode.max_uses).order_by(Promocode.code).limit(100))).scalars().all()
         if not rows:
-            await message.answer("Активных промокодов нет.")
+            await answer_with_premium(message, "Активных промокодов нет.")
             return
         lines = ["🎟 АКТИВНЫЕ ПРОМОКОДЫ:"]
         for p in rows:
             discount = f"−{p.amount:g}%" if p.kind == "percent" else f"−{p.amount:.0f} ₽"
             lines.append(f"• {p.code} — {discount}; владелец {p.owner_id}; {p.used_count}/{p.max_uses}")
-        await message.answer("\n".join(lines))
+        await answer_with_premium(message, "\n".join(lines))
 
     @dp.message(Command("user"))
     async def user_command(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
         args = (message.text or "").split()
         if len(args) < 2:
-            await message.answer("Формат:\n/user ID — статистика\n/user ban ID\n/user unban ID\n/user reset ID")
+            await answer_with_premium(message, "Формат:\n/user ID — статистика\n/user ban ID\n/user unban ID\n/user reset ID")
             return
         try:
             if args[1] in ("ban", "unban", "reset"):
@@ -427,15 +427,15 @@ def _register_handlers(dp: Dispatcher) -> None:
             else:
                 action, uid = "info", int(args[1])
         except (ValueError, IndexError):
-            await message.answer("Укажи корректный Telegram ID.")
+            await answer_with_premium(message, "Укажи корректный Telegram ID.")
             return
         if uid == ADMIN_ID and action in ("ban", "reset"):
-            await message.answer("Нельзя заблокировать или сбросить самого администратора.")
+            await answer_with_premium(message, "Нельзя заблокировать или сбросить самого администратора.")
             return
         async with SessionLocal() as session:
             u = await session.get(User, uid)
             if not u:
-                await message.answer("Пользователь не найден в базе.")
+                await answer_with_premium(message, "Пользователь не найден в базе.")
                 return
             if action == "ban":
                 u.is_banned = True
@@ -449,7 +449,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     ).limit(1)
                 )).first()
                 if pending_order:
-                    await message.answer("⚠️ Нельзя сбросить статистику, пока у пользователя есть незавершённый заказ.")
+                    await answer_with_premium(message, "⚠️ Нельзя сбросить статистику, пока у пользователя есть незавершённый заказ.")
                     return
                 u.balance = 0
                 u.referrals_count = 0
@@ -471,29 +471,29 @@ def _register_handlers(dp: Dispatcher) -> None:
             await send_message_safe(uid, "❌ Доступ к магазину заблокирован администратором.")
         elif action == "unban":
             await send_message_safe(uid, "✅ Доступ к магазину восстановлен.")
-        await message.answer({"ban": "🔴 Пользователь заблокирован.", "unban": "🟢 Пользователь разблокирован.", "reset": "♻️ Статистика пользователя сброшена. История заказов сохранена.", "info": text}[action])
+        await answer_with_premium(message, {"ban": "🔴 Пользователь заблокирован.", "unban": "🟢 Пользователь разблокирован.", "reset": "♻️ Статистика пользователя сброшена. История заказов сохранена.", "info": text}[action])
 
     @dp.message(Command("wipeusers"))
     async def wipeusers(message: Message):
         if not _is_admin(message):
-            await message.answer("Команда доступна только администратору.")
+            await answer_with_premium(message, "Команда доступна только администратору.")
             return
         kb = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="⚠️ Да, сбросить статистику", callback_data="adm:wipe:yes"),
             InlineKeyboardButton(text="Отмена", callback_data="adm:menu")
         ]])
-        await message.answer("⚠️ Сбросить статистику ВСЕХ пользователей, кроме администратора?\n\nБудут обнулены траты, рефералы и промокоды. История заказов и аккаунты сохранятся.", reply_markup=kb)
+        await answer_with_premium(message, "⚠️ Сбросить статистику ВСЕХ пользователей, кроме администратора?\n\nБудут обнулены траты, рефералы и промокоды. История заказов и аккаунты сохранятся.", reply_markup=kb)
 
     @dp.message(Command("cancel"))
     async def cancel(message: Message):
         if not _is_admin(message):
             return
         ADMIN_FLOW.pop(message.from_user.id, None)
-        await message.answer("Текущее действие отменено.", reply_markup=_admin_menu())
+        await answer_with_premium(message, "Текущее действие отменено.", reply_markup=_admin_menu())
 
     @dp.message(Command("help"))
     async def help_command(message: Message):
-        await message.answer("Команды:\n/start — открыть магазин\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
+        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
 
     @dp.callback_query(F.data.startswith("adm:"))
     async def admin_callbacks(callback: CallbackQuery):
@@ -509,22 +509,22 @@ def _register_handlers(dp: Dispatcher) -> None:
         elif action == "stats":
             await answer_with_premium(callback.message, await _stats_text())
         elif action == "promos":
-            await callback.message.answer("🎟 Команды промокодов:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n/allpromos — список активных")
+            await answer_with_premium(callback.message, "🎟 Команды промокодов:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n/allpromos — список активных")
         elif action == "broadcast":
             ADMIN_FLOW[callback.from_user.id] = {"step": "broadcast"}
-            await callback.message.answer("📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
+            await answer_with_premium(callback.message, "📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
         elif action == "add":
             async with SessionLocal() as session:
                 cats = (await session.execute(select(Category).order_by(Category.id))).scalars().all()
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=c.name, callback_data=f"adm:cat:{c.id}")] for c in cats])
-            await callback.message.answer("Выбери категорию нового товара:", reply_markup=kb)
+            await answer_with_premium(callback.message, "Выбери категорию нового товара:", reply_markup=kb)
         elif action == "cat":
             ADMIN_FLOW[callback.from_user.id] = {"step": "brand", "category_id": int(data[2])}
-            await callback.message.answer("Введи бренд товара:")
+            await answer_with_premium(callback.message, "Введи бренд товара:")
         elif action == "edit":
             pid = int(data[2])
             ADMIN_FLOW[callback.from_user.id] = {"step": "edit_product", "product_id": pid}
-            await callback.message.answer(f"Введи данные товара #{pid} одной строкой:\nБренд | вариант/вкус | цена продажи | количество | закупка за 1 шт.\n\nПример: Brand | Mint | 500 | 12 | 250\nЧтобы не менять закупочную цену, используй старый формат из 4 полей.")
+            await answer_with_premium(callback.message, f"Введи данные товара #{pid} одной строкой:\nБренд | вариант/вкус | цена продажи | количество | закупка за 1 шт.\n\nПример: Brand | Mint | 500 | 12 | 250\nЧтобы не менять закупочную цену, используй старый формат из 4 полей.")
         elif action == "delete":
             pid = int(data[2])
             blocked = False
@@ -552,9 +552,9 @@ def _register_handlers(dp: Dispatcher) -> None:
                             await session.delete(p)
                         await session.commit()
             if blocked:
-                await callback.message.answer(f"⚠️ Нельзя скрыть товар #{pid}, пока по нему есть незавершённый заказ.")
+                await answer_with_premium(callback.message, f"⚠️ Нельзя скрыть товар #{pid}, пока по нему есть незавершённый заказ.")
             else:
-                await callback.message.answer(f"🗑 Товар #{pid} удалён или скрыт из каталога.")
+                await answer_with_premium(callback.message, f"🗑 Товар #{pid} удалён или скрыт из каталога.")
         elif action == "wipe" and data[2] == "yes":
             async with SessionLocal() as session:
                 pending_order = (await session.execute(
@@ -563,7 +563,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     ).limit(1)
                 )).first()
                 if pending_order:
-                    await callback.message.answer("⚠️ Сначала заверши или отклони все незавершённые заказы, затем повтори сброс статистики.")
+                    await answer_with_premium(callback.message, "⚠️ Сначала заверши или отклони все незавершённые заказы, затем повтори сброс статистики.")
                     await callback.answer()
                     return
                 users = (await session.execute(select(User).where(User.id != ADMIN_ID))).scalars().all()
@@ -579,7 +579,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                 await session.execute(delete(CartPromo))
                 await session.execute(delete(Promocode).where(Promocode.owner_id != ADMIN_ID))
                 await session.commit()
-            await callback.message.answer("♻️ Статистика всех пользователей сброшена. Аккаунты и история заказов сохранены.")
+            await answer_with_premium(callback.message, "♻️ Статистика всех пользователей сброшена. Аккаунты и история заказов сохранены.")
         await callback.answer()
 
     @dp.callback_query(F.data.startswith("review:"))
@@ -608,7 +608,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                         return
                     await session.commit()
                     await callback.message.edit_reply_markup(reply_markup=None)
-                    await callback.message.answer(f"❌ Отзыв №{review_id} отклонён.")
+                    await answer_with_premium(callback.message, f"❌ Отзыв №{review_id} отклонён.")
                     await callback.answer("Отзыв отклонён")
                     return
                 claimed = await session.execute(
@@ -662,7 +662,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             except Exception:
                 log.exception("Не удалось синхронизировать DSS CLUB после публикации отзыва")
             await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.message.answer(f"✅ Отзыв №{review_id} опубликован в @OTZOV_DSS.")
+            await answer_with_premium(callback.message, f"✅ Отзыв №{review_id} опубликован в @OTZOV_DSS.")
             await callback.answer("Опубликовано")
         except Exception:
             log.exception("Review moderation callback failed")
@@ -680,7 +680,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             result = await _process_order(order_id, decision == "approve")
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.answer("Заказ принят" if decision == "approve" else "Заказ отклонён")
-            await callback.message.answer(f"{'✅ Заказ' if decision == 'approve' else '❌ Заказ'} №{order_id} обработан.")
+            await answer_with_premium(callback.message, f"{'✅ Заказ' if decision == 'approve' else '❌ Заказ'} №{order_id} обработан.")
         except Exception as exc:
             log.exception("Order callback failed")
             await callback.answer(str(getattr(exc, "detail", "Не удалось обработать заказ.")), show_alert=True)
@@ -696,29 +696,29 @@ def _register_handlers(dp: Dispatcher) -> None:
         step = flow.get("step")
         if step == "broadcast":
             if not text:
-                await message.answer("Нужен текст. Попробуй ещё раз или /cancel.")
+                await answer_with_premium(message, "Нужен текст. Попробуй ещё раз или /cancel.")
                 return
             ADMIN_FLOW.pop(message.from_user.id, None)
-            await message.answer("⏳ Рассылка запущена. По завершении пришлю отчёт.")
+            await answer_with_premium(message, "⏳ Рассылка запущена. По завершении пришлю отчёт.")
             asyncio.create_task(_broadcast(text))
         elif step == "brand":
             flow["brand"] = text
             flow["step"] = "flavor"
-            await message.answer("Введи вкус или вариант товара:")
+            await answer_with_premium(message, "Введи вкус или вариант товара:")
         elif step == "flavor":
             flow["flavor"] = text
             flow["step"] = "price"
-            await message.answer("Введи цену в рублях (число):")
+            await answer_with_premium(message, "Введи цену в рублях (число):")
         elif step == "price":
             try:
                 price = float(text.replace(",", "."))
                 if price <= 0: raise ValueError()
             except ValueError:
-                await message.answer("Цена должна быть числом больше нуля. Повтори или /cancel.")
+                await answer_with_premium(message, "Цена должна быть числом больше нуля. Повтори или /cancel.")
                 return
             flow["price"] = price
             flow["step"] = "cost_price"
-            await message.answer("Укажи закупочную цену за 1 штуку в рублях. Если пока неизвестна — напиши «пропустить». Можно указать 0:")
+            await answer_with_premium(message, "Укажи закупочную цену за 1 штуку в рублях. Если пока неизвестна — напиши «пропустить». Можно указать 0:")
         elif step == "cost_price":
             if text.lower() in ("пропустить", "пропуск", "нет", "—", "-"):
                 flow["cost_price"] = None
@@ -728,55 +728,55 @@ def _register_handlers(dp: Dispatcher) -> None:
                     if cost < 0 or cost > 10000000: raise ValueError()
                     flow["cost_price"] = cost
                 except ValueError:
-                    await message.answer("Закупочная цена должна быть числом от 0 до 10 000 000 ₽ или напиши «пропустить».")
+                    await answer_with_premium(message, "Закупочная цена должна быть числом от 0 до 10 000 000 ₽ или напиши «пропустить».")
                     return
             flow["step"] = "stock_qty"
-            await message.answer("Сколько штук есть на складе? Введи целое число, можно 0:")
+            await answer_with_premium(message, "Сколько штук есть на складе? Введи целое число, можно 0:")
         elif step == "stock_qty":
             try:
                 qty = int(text)
                 if qty < 0 or qty > 1000000: raise ValueError()
             except ValueError:
-                await message.answer("Количество должно быть целым числом от 0 до 1 000 000.")
+                await answer_with_premium(message, "Количество должно быть целым числом от 0 до 1 000 000.")
                 return
             flow["stock_qty"] = qty
             flow["step"] = "photos"
             flow["photo_file_ids"] = []
-            await message.answer("Отправь до 5 фотографий товара (можно альбомом). Когда закончишь — напиши «Готово». Если фото не нужны, сразу напиши «Готово».")
+            await answer_with_premium(message, "Отправь до 5 фотографий товара (можно альбомом). Когда закончишь — напиши «Готово». Если фото не нужны, сразу напиши «Готово».")
         elif step == "photos":
             if message.photo:
                 if len(flow.get("photo_file_ids", [])) >= 5:
-                    await message.answer("Уже набрано 5 фотографий. Напиши «Готово».")
+                    await answer_with_premium(message, "Уже набрано 5 фотографий. Напиши «Готово».")
                     return
                 flow.setdefault("photo_file_ids", []).append(message.photo[-1].file_id)
-                await message.answer(f"Фото принято: {len(flow['photo_file_ids'])}/5. Отправь ещё или напиши «Готово».")
+                await answer_with_premium(message, f"Фото принято: {len(flow['photo_file_ids'])}/5. Отправь ещё или напиши «Готово».")
                 return
             if text.lower() in ("готово", "готов", "done", "/done"):
                 ADMIN_FLOW.pop(message.from_user.id, None)
                 if flow.get("product_id"):
                     saved = await _attach_product_photos(flow["product_id"], flow.get("photo_file_ids", []))
-                    await message.answer(f"✅ Фотографии добавлены: {len(saved)}.", reply_markup=_admin_menu())
+                    await answer_with_premium(message, f"✅ Фотографии добавлены: {len(saved)}.", reply_markup=_admin_menu())
                 else:
                     await _create_product_from_flow(message, flow)
                 return
-            await message.answer("Отправь фотографию или напиши «Готово».")
+            await answer_with_premium(message, "Отправь фотографию или напиши «Готово».")
             return
         elif step == "edit_product":
             parts = [x.strip() for x in text.split("|")]
             if len(parts) not in (4, 5):
-                await message.answer("Формат: Бренд | вкус | цена продажи | количество | закупка/шт. Например: Brand | Mint | 500 | 12 | 250")
+                await answer_with_premium(message, "Формат: Бренд | вкус | цена продажи | количество | закупка/шт. Например: Brand | Mint | 500 | 12 | 250")
                 return
             try:
                 price, qty = float(parts[2].replace(",", ".")), int(parts[3])
                 cost = float(parts[4].replace(",", ".")) if len(parts) == 5 and parts[4] else None
                 if price <= 0 or qty < 0 or (cost is not None and (cost < 0 or cost > 10000000)): raise ValueError()
             except ValueError:
-                await message.answer("Цена продажи должна быть больше 0, количество — целым числом от 0, закупка — числом от 0.")
+                await answer_with_premium(message, "Цена продажи должна быть больше 0, количество — целым числом от 0, закупка — числом от 0.")
                 return
             async with SessionLocal() as session:
                 p = await session.get(Product, flow["product_id"])
                 if not p:
-                    await message.answer("Товар не найден.")
+                    await answer_with_premium(message, "Товар не найден.")
                 else:
                     pending = None
                     if qty == 0:
@@ -790,7 +790,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                             .limit(1)
                         )).first()
                     if pending:
-                        await message.answer("⚠️ Нельзя обнулить остаток, пока по товару есть незавершённый заказ.")
+                        await answer_with_premium(message, "⚠️ Нельзя обнулить остаток, пока по товару есть незавершённый заказ.")
                     else:
                         p.brand, p.flavor, p.price = parts[0], parts[1], price
                         p.stock_qty, p.in_stock = qty, qty > 0
@@ -799,7 +799,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                         await session.commit()
                         flow["step"] = "photos"
                         flow["photo_file_ids"] = []
-                        await message.answer(f"✅ Данные товара #{p.id} обновлены. Теперь отправь дополнительные фото (до 5 всего) или напиши «Готово».")
+                        await answer_with_premium(message, f"✅ Данные товара #{p.id} обновлены. Теперь отправь дополнительные фото (до 5 всего) или напиши «Готово».")
                         return
             ADMIN_FLOW.pop(message.from_user.id, None)
 
