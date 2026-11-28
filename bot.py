@@ -326,7 +326,7 @@ async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, init
         log.exception("Не удалось отправить подтверждение DSS SUPPORT пользователю %s", user_id)
     if ADMIN_ID:
         try:
-            text = f"💬 НОВОЕ ОБРАЩЕНИЕ DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text}"
+            text = f"💬 НОВОЕ ОБРАЩЕНИЕ DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text[:3700]}"
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Ответить", icon_custom_emoji_id="5443038326535759644", callback_data=f"support:reply:{ticket_id}"),
                 InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
@@ -408,7 +408,7 @@ async def _handle_support_user_message(message: Message):
         InlineKeyboardButton(text="Ответить", callback_data=f"support:reply:{ticket_id}"),
         InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
     ]])
-    forwarded_text = f"💬 DSS SUPPORT #{ticket_id} · сообщение пользователя {message.from_user.id}\n\n{text}"
+    forwarded_text = f"💬 DSS SUPPORT #{ticket_id} · сообщение пользователя {message.from_user.id}\n\n{text[:3800]}"
     forwarded = await _bot.send_message(ADMIN_ID, forwarded_text, entities=_premium_entities(forwarded_text), reply_markup=keyboard, disable_web_page_preview=True)
     async with SessionLocal() as session:
         ticket = await session.get(SupportTicket, ticket_id)
@@ -628,9 +628,43 @@ def _register_handlers(dp: Dispatcher) -> None:
         ADMIN_FLOW.pop(message.from_user.id, None)
         await answer_with_premium(message, "Текущее действие отменено.", reply_markup=_admin_menu())
 
+
+    @dp.message(Command("support"))
+    async def support_command(message: Message):
+        if not _is_admin(message):
+            await answer_with_premium(message, "Команда доступна только администратору.")
+            return
+        async with SessionLocal() as session:
+            tickets = (await session.execute(
+                select(SupportTicket).where(SupportTicket.status == "open")
+                .order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc()).limit(50)
+            )).scalars().all()
+            data = []
+            for ticket in tickets:
+                first = (await session.execute(
+                    select(SupportMessage).where(SupportMessage.ticket_id == ticket.id)
+                    .order_by(SupportMessage.id).limit(1)
+                )).scalar_one_or_none()
+                data.append((ticket.id, ticket.user_id, ticket.subject, first.text if first else ""))
+        if not data:
+            await answer_with_premium(message, "Открытых обращений DSS SUPPORT нет.")
+            return
+        for ticket_id, user_id, subject, initial_text in data:
+            text = f"💬 DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text[:3500]}"
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Ответить", icon_custom_emoji_id="5443038326535759644", callback_data=f"support:reply:{ticket_id}"),
+                InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
+            ]])
+            sent = await message.answer(text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
+            async with SessionLocal() as session:
+                ticket = await session.get(SupportTicket, ticket_id)
+                if ticket and ticket.status == "open":
+                    _append_ticket_ids(ticket, "admin_bot_message_ids", [sent.message_id])
+                    await session.commit()
+
     @dp.message(Command("help"))
     async def help_command(message: Message):
-        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/dssid — мой DSS ID или поиск участника\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
+        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/dssid — мой DSS ID или поиск участника\n/support — открытые обращения DSS SUPPORT (админ)\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
 
 
     @dp.callback_query(F.data.startswith("dssid:"))
