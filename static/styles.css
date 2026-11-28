@@ -849,3 +849,18 @@ body:before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;opa
 :root[data-club-theme="ambassador"] .product-description-preview{color:#e2d2dc}
 :root[data-club-theme="ambassador"] .product-details-image{border-color:#70563a;box-shadow:0 0 18px rgba(255,190,112,.10)}
 :root[data-club-theme="ambassador"] .product-description-full{color:#f0e4e8}
+
+
+/* DSS identity, showcase and support */
+.dss-id-card{position:relative;overflow:hidden;margin:12px 0 18px;padding:22px;border:1px solid #8065b5;border-radius:22px;background:radial-gradient(circle at 90% 0%,#a78bfa33,transparent 42%),linear-gradient(135deg,#251b37,#111019);box-shadow:0 15px 38px #0005}
+.dss-id-code{font-size:clamp(25px,8vw,36px);font-weight:1000;letter-spacing:2px;color:#e5d7ff;text-shadow:0 0 18px #a78bfa66;margin:13px 0}
+.dss-public-rank{display:inline-block;margin:8px 0;padding:6px 12px;border:1px solid #9a7bd2;border-radius:999px;color:#d9c4ff;font-size:11px;font-weight:900;letter-spacing:1.2px}
+.showcase-option{display:flex;align-items:center;gap:12px;padding:12px 4px;border-bottom:1px solid #ffffff12;cursor:pointer}
+.showcase-option input{width:19px;height:19px;accent-color:#aa91fa;flex:0 0 auto}
+.showcase-option span:last-child{display:flex;flex-direction:column;gap:3px;font-size:12px}
+.showcase-option small{font-size:10px;color:var(--muted)}
+.support-message{margin:12px 0;padding:11px 12px;border:1px solid #343044;border-radius:13px;background:#111019}
+.support-message.support-admin{border-color:#68518f;background:#211a30}
+.support-message p{margin:6px 0;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+.support-message small{font-size:9px;color:var(--muted)}
+.support-reply-form,.admin-support-reply-form{margin-top:12px}
