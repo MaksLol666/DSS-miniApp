@@ -2673,6 +2673,11 @@ async def support_ticket_create(data: dict, user: dict = Depends(current_user)):
         await session.flush()
         session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=False, text=message))
         await session.commit()
+        try:
+            if ADMIN_ID:
+                await bot.send_message_safe(ADMIN_ID, f"💬 Новое обращение DSS SUPPORT #{ticket.id} от пользователя {user['id']}: {subject}")
+        except Exception:
+            log.exception("Не удалось уведомить администратора о новом обращении")
         return {"ok": True, "ticket_id": ticket.id}
 
 
@@ -2728,6 +2733,10 @@ async def admin_support_reply(ticket_id: int, data: dict, user: dict = Depends(a
         ticket.status = "open"
         ticket.updated_at = datetime.utcnow()
         await session.commit()
+        try:
+            await bot.send_message_safe(ticket.user_id, f"💬 DSS SUPPORT ответил на обращение #{ticket.id}. Открой раздел поддержки в Mini App.")
+        except Exception:
+            log.exception("Не удалось уведомить покупателя об ответе поддержки")
     return {"ok": True}
 
 
