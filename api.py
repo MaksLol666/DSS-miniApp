@@ -2725,7 +2725,7 @@ async def dss_id_me(user: dict = Depends(current_user)):
             showcase = []
         await session.commit()
         return {"public_code": identity.public_code, "public_enabled": bool(identity.public_enabled),
-            "showcase_keys": showcase, "bot_username": bot.BOT_USERNAME}
+            "showcase_keys": showcase}
 
 
 @app.put("/api/id/me")
@@ -2749,7 +2749,9 @@ async def dss_id_update(data: dict, user: dict = Depends(current_user)):
 
 
 @app.get("/api/id/{public_code}")
-async def dss_id_public(public_code: str):
+async def dss_id_public(public_code: str, user: dict = Depends(current_user)):
+    if not re.fullmatch(r"DSS-[A-Z0-9]{8}", public_code.upper()):
+        raise HTTPException(400, "Введи полный DSS ID в формате DSS-XXXXXXXX.")
     async with SessionLocal() as session:
         identity = (await session.execute(select(DssIdentity).where(
             DssIdentity.public_code == public_code.upper(), DssIdentity.public_enabled.is_(True)
@@ -2780,7 +2782,7 @@ async def dss_id_public(public_code: str):
         cosmetics = await _public_club_cosmetics(session, [identity.user_id])
         return {"public_code": identity.public_code, "display_name": record.username or "DSS Member",
             "level": levels[level_index]["title"], "orders_count": int(club["orders"]),
-            "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {}), "bot_username": bot.BOT_USERNAME}
+            "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {})}
 
 
 @app.get("/api/admin/analytics/customers")
