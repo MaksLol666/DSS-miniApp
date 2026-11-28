@@ -10,7 +10,7 @@ from datetime import datetime
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramServerError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo, CallbackQuery, FSInputFile
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, WebAppInfo, CallbackQuery, FSInputFile
 
 from sqlalchemy import delete, func, select, update
 
@@ -23,6 +23,47 @@ log = logging.getLogger("dss.bot")
 BOT_USERNAME: str | None = None
 _bot: Bot | None = None
 ADMIN_FLOW: dict[int, dict] = {}
+
+PREMIUM_EMOJI_IDS = {
+    "💨": "5454232261144616726",
+    "🛍️": "5193065010795911968",
+    "📦": "5258134813302332906",
+    "💜": "5271752698604066051",
+    "🎯": "5350460637182993292",
+    "⭐": "5438496463044752972",
+    "👤": "5258011929993026890",
+}
+
+
+def _premium_entities(text: str) -> list[MessageEntity]:
+    """Build Telegram custom-emoji entities using UTF-16 offsets."""
+    entities = []
+    for emoji, custom_emoji_id in PREMIUM_EMOJI_IDS.items():
+        start = 0
+        while True:
+            index = text.find(emoji, start)
+            if index < 0:
+                break
+            offset = len(text[:index].encode("utf-16-le")) // 2
+            length = len(emoji.encode("utf-16-le")) // 2
+            entities.append(MessageEntity(
+                type="custom_emoji",
+                offset=offset,
+                length=length,
+                custom_emoji_id=custom_emoji_id,
+            ))
+            start = index + len(emoji)
+    return sorted(entities, key=lambda entity: entity.offset)
+
+
+async def answer_with_premium(message: Message, text: str, **kwargs):
+    """Send a regular bot reply with Premium Emoji entities where mapped."""
+    entities = _premium_entities(text)
+    if entities and "entities" not in kwargs:
+        kwargs["entities"] = entities
+    return await message.answer(text, **kwargs)
+
+
 
 
 def _shop_keyboard() -> InlineKeyboardMarkup:
@@ -48,7 +89,7 @@ async def send_message_safe(user_id: int, text: str) -> bool:
     if _bot is None:
         return False
     try:
-        await _bot.send_message(user_id, text, disable_web_page_preview=True)
+        await _bot.send_message(user_id, text, entities=_premium_entities(text), disable_web_page_preview=True)
         return True
     except TelegramForbiddenError:
         async with SessionLocal() as session:
@@ -73,7 +114,7 @@ async def notify_admin(text: str, order_id: int | None = None) -> bool:
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order_id}"),
         ], [InlineKeyboardButton(text="🛍 Открыть админку", web_app=WebAppInfo(url=MINIAPP_URL))]])
     try:
-        await _bot.send_message(ADMIN_ID, text, reply_markup=keyboard, disable_web_page_preview=True)
+        await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось уведомить администратора")
@@ -89,11 +130,11 @@ async def publish_review(text: str, photo_path: str | None = None) -> bool:
         except ValueError:
             target = REVIEWS_CHANNEL_ID
         if photo_path and Path(photo_path).is_file():
-            await _bot.send_photo(target, FSInputFile(photo_path), caption=text[:1024])
+            await _bot.send_photo(target, FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]))
             if len(text) > 1024:
-                await _bot.send_message(target, text[1024:], disable_web_page_preview=True)
+                await _bot.send_message(target, text[1024:], entities=_premium_entities(text[1024:]), disable_web_page_preview=True)
         else:
-            await _bot.send_message(target, text, disable_web_page_preview=True)
+            await _bot.send_message(target, text, entities=_premium_entities(text), disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось опубликовать отзыв в канал")
@@ -116,9 +157,9 @@ async def send_review_moderation(review_id: int, order_id: int, username: str | 
     ]])
     try:
         if photo_path and Path(photo_path).is_file():
-            await _bot.send_photo(ADMIN_ID, FSInputFile(photo_path), caption=text[:1024], reply_markup=keyboard)
+            await _bot.send_photo(ADMIN_ID, FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]), reply_markup=keyboard)
         else:
-            await _bot.send_message(ADMIN_ID, text, reply_markup=keyboard, disable_web_page_preview=True)
+            await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось отправить отзыв администратору на модерацию")
@@ -170,7 +211,7 @@ async def _show_products(message: Message):
         rows = (await session.execute(select(Product).order_by(Product.category_id, Product.number).limit(30))).scalars().all()
         categories = {c.id: c.name for c in (await session.execute(select(Category))).scalars().all()}
     if not rows:
-        await message.answer("Товаров пока нет.", reply_markup=_admin_menu())
+        await answer_with_premium(message, "Товаров пока нет.", reply_markup=_admin_menu())
         return
     lines = ["📦 ТОВАРЫ (первые 30):"]
     buttons = []
@@ -466,7 +507,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         elif action == "products":
             await _show_products(callback.message)
         elif action == "stats":
-            await callback.message.answer(await _stats_text())
+            await answer_with_premium(callback.message, await _stats_text())
         elif action == "promos":
             await callback.message.answer("🎟 Команды промокодов:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n/allpromos — список активных")
         elif action == "broadcast":
