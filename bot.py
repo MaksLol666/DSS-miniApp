@@ -896,12 +896,12 @@ def _register_handlers(dp: Dispatcher) -> None:
     async def admin_flow_message(message: Message):
         if not message.from_user:
             return
+        user_flow = USER_FLOW.get(message.from_user.id)
+        if user_flow and user_flow.get("step") == "dssid_search":
+            USER_FLOW.pop(message.from_user.id, None)
+            await _show_dss_profile(message, (message.text or "").strip())
+            return
         if not _is_admin(message):
-            user_flow = USER_FLOW.get(message.from_user.id)
-            if user_flow and user_flow.get("step") == "dssid_search":
-                USER_FLOW.pop(message.from_user.id, None)
-                await _show_dss_profile(message, (message.text or "").strip())
-                return
             await _handle_support_user_message(message)
             return
         flow = ADMIN_FLOW.get(message.from_user.id)
