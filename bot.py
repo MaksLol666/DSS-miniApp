@@ -16,7 +16,7 @@ from sqlalchemy import delete, func, select, update
 
 from config import ADMIN_ID, BOT_TOKEN, DELIVERY_PRICE, MINIAPP_URL, REVIEWS_CHANNEL_ID
 from database.db import SessionLocal
-from database.models import User, Product, Category, Order, OrderItem, Promocode, CartPromo, Review
+from database.models import User, Product, Category, Order, OrderItem, Promocode, CartPromo, Review, SupportTicket, SupportMessage
 from image_utils import optimize_product_image
 
 log = logging.getLogger("dss.bot")
@@ -386,6 +386,37 @@ async def _show_dss_profile(message: Message, public_code: str):
     await answer_with_premium(message, "\n".join(lines))
 
 
+
+async def _handle_support_user_message(message: Message):
+    if _bot is None or not message.from_user:
+        return
+    text = (message.text or message.caption or "").strip()
+    if not text or text.startswith("/"):
+        return
+    async with SessionLocal() as session:
+        ticket = (await session.execute(
+            select(SupportTicket).where(SupportTicket.user_id == message.from_user.id, SupportTicket.status == "open")
+            .order_by(SupportTicket.id.desc()).limit(1)
+        )).scalar_one_or_none()
+        if not ticket:
+            return
+        ticket_id = ticket.id
+        _append_ticket_ids(ticket, "user_message_ids", [message.message_id])
+        session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=False, text=text))
+        await session.commit()
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Ответить", callback_data=f"support:reply:{ticket_id}"),
+        InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
+    ]])
+    forwarded_text = f"💬 DSS SUPPORT #{ticket_id} · сообщение пользователя {message.from_user.id}\n\n{text}"
+    forwarded = await _bot.send_message(ADMIN_ID, forwarded_text, entities=_premium_entities(forwarded_text), reply_markup=keyboard, disable_web_page_preview=True)
+    async with SessionLocal() as session:
+        ticket = await session.get(SupportTicket, ticket_id)
+        if ticket and ticket.status == "open":
+            _append_ticket_ids(ticket, "admin_bot_message_ids", [forwarded.message_id])
+            await session.commit()
+
+
 def _register_handlers(dp: Dispatcher) -> None:
     @dp.message(CommandStart())
     async def start(message: Message) -> None:
@@ -422,6 +453,23 @@ def _register_handlers(dp: Dispatcher) -> None:
         if new_ref and referrer_id:
             await send_message_safe(referrer_id, "🔔 По вашей ссылке пришёл новый пользователь. Бонус появится после его первой подтверждённой покупки.")
         await answer_with_premium(message, "💨 DEAD SMOKE STORE\n\nКаталог, корзина, промокоды и заказы — в магазине ниже.", reply_markup=_shop_keyboard())
+        if len(parts) > 1 and parts[1].startswith("dssid_"):
+            await _show_dss_profile(message, parts[1][6:])
+
+
+    @dp.message(Command("dssid"))
+    async def dssid_command(message: Message):
+        args = (message.text or "").split(maxsplit=1)
+        if len(args) > 1:
+            await _show_dss_profile(message, args[1])
+            return
+        from api import _ensure_dss_identity
+        async with SessionLocal() as session:
+            identity = await _ensure_dss_identity(session, message.from_user.id)
+            await session.commit()
+            code, enabled = identity.public_code, bool(identity.public_enabled)
+        state_text = "открыт" if enabled else "закрыт"
+        await answer_with_premium(message, f"🪪 Твой DSS ID: {code}\nПубличный профиль: {state_text}\n\nЧтобы найти другого участника, нажми «Найти участника» или отправь /dssid DSS-XXXXXXXX.", reply_markup=_shop_keyboard())
 
     @dp.message(Command("myid"))
     async def myid(message: Message):
@@ -583,6 +631,42 @@ def _register_handlers(dp: Dispatcher) -> None:
     @dp.message(Command("help"))
     async def help_command(message: Message):
         await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
+
+
+    @dp.callback_query(F.data.startswith("dssid:"))
+    async def dssid_callbacks(callback: CallbackQuery):
+        if callback.data == "dssid:own":
+            from api import _ensure_dss_identity
+            async with SessionLocal() as session:
+                identity = await _ensure_dss_identity(session, callback.from_user.id)
+                await session.commit()
+                code, enabled = identity.public_code, bool(identity.public_enabled)
+            await answer_with_premium(callback.message, f"🪪 Твой DSS ID: {code}\nПубличный профиль: {'открыт' if enabled else 'закрыт'}\n\nДля просмотра чужого профиля используй «Найти участника».")
+        else:
+            USER_FLOW[callback.from_user.id] = {"step": "dssid_search"}
+            await answer_with_premium(callback.message, "Отправь DSS ID участника в формате DSS-XXXXXXXX.")
+        await callback.answer()
+
+    @dp.callback_query(F.data.startswith("support:"))
+    async def support_callbacks(callback: CallbackQuery):
+        if not _is_admin(callback):
+            await callback.answer("Нет доступа", show_alert=True)
+            return
+        _, action, ticket_raw = callback.data.split(":")
+        ticket_id = int(ticket_raw)
+        if action == "reply":
+            async with SessionLocal() as session:
+                ticket = await session.get(SupportTicket, ticket_id)
+                if not ticket or ticket.status == "closed":
+                    await callback.answer("Тикет уже закрыт", show_alert=True)
+                    return
+            ADMIN_FLOW[callback.from_user.id] = {"step": "support_reply", "ticket_id": ticket_id}
+            await answer_with_premium(callback.message, f"Ответ на DSS SUPPORT #{ticket_id}. Отправь ответ следующим сообщением.")
+            await callback.answer("Режим ответа включён")
+        elif action == "close":
+            result = await close_support_ticket(ticket_id)
+            ADMIN_FLOW.pop(callback.from_user.id, None)
+            await callback.answer(f"Тикет закрыт. Удалено: {result['deleted']}; не удалось удалить: {result['failed']}.", show_alert=True)
 
     @dp.callback_query(F.data.startswith("adm:"))
     async def admin_callbacks(callback: CallbackQuery):
@@ -776,13 +860,45 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message()
     async def admin_flow_message(message: Message):
-        if not message.from_user or not _is_admin(message):
+        if not message.from_user:
+            return
+        if not _is_admin(message):
+            user_flow = USER_FLOW.get(message.from_user.id)
+            if user_flow and user_flow.get("step") == "dssid_search":
+                USER_FLOW.pop(message.from_user.id, None)
+                await _show_dss_profile(message, (message.text or "").strip())
+                return
+            await _handle_support_user_message(message)
             return
         flow = ADMIN_FLOW.get(message.from_user.id)
         if not flow:
             return
         text = (message.text or "").strip()
         step = flow.get("step")
+        if step == "support_reply":
+            ticket_id = int(flow["ticket_id"])
+            if not text:
+                await answer_with_premium(message, "Отправь текстовый ответ или закрой тикет кнопкой.")
+                return
+            async with SessionLocal() as session:
+                ticket = await session.get(SupportTicket, ticket_id)
+                if not ticket or ticket.status == "closed":
+                    ADMIN_FLOW.pop(message.from_user.id, None)
+                    await answer_with_premium(message, "Тикет уже закрыт.")
+                    return
+                user_id = ticket.user_id
+                _append_ticket_ids(ticket, "admin_message_ids", [message.message_id])
+                await session.commit()
+            reply_text = f"💬 DSS SUPPORT · #{ticket_id}\n\n{text}"
+            sent = await _bot.send_message(user_id, reply_text, entities=_premium_entities(reply_text), disable_web_page_preview=True)
+            async with SessionLocal() as session:
+                ticket = await session.get(SupportTicket, ticket_id)
+                if ticket:
+                    _append_ticket_ids(ticket, "user_bot_message_ids", [sent.message_id])
+                    session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=True, text=text))
+                    await session.commit()
+            await answer_with_premium(message, f"Ответ отправлен по обращению #{ticket_id}. Можешь продолжить диалог.")
+            return
         if step == "broadcast":
             if not text:
                 await answer_with_premium(message, "Нужен текст. Попробуй ещё раз или /cancel.")
