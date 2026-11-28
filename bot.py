@@ -661,8 +661,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     await callback.answer("Тикет уже закрыт", show_alert=True)
                     return
             ADMIN_FLOW[callback.from_user.id] = {"step": "support_reply", "ticket_id": ticket_id}
-            await answer_with_premium(callback.message, f"Ответ на DSS SUPPORT #{ticket_id}. Отправь ответ следующим сообщением.")
-            await callback.answer("Режим ответа включён")
+            await callback.answer(f"Отправь ответ по тикету #{ticket_id} следующим сообщением.")
         elif action == "close":
             result = await close_support_ticket(ticket_id)
             ADMIN_FLOW.pop(callback.from_user.id, None)
@@ -897,7 +896,6 @@ def _register_handlers(dp: Dispatcher) -> None:
                     _append_ticket_ids(ticket, "user_bot_message_ids", [sent.message_id])
                     session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=True, text=text))
                     await session.commit()
-            await answer_with_premium(message, f"Ответ отправлен по обращению #{ticket_id}. Можешь продолжить диалог.")
             return
         if step == "broadcast":
             if not text:
