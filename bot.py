@@ -23,6 +23,7 @@ log = logging.getLogger("dss.bot")
 BOT_USERNAME: str | None = None
 _bot: Bot | None = None
 ADMIN_FLOW: dict[int, dict] = {}
+USER_FLOW: dict[int, dict] = {}
 
 PREMIUM_EMOJI_IDS = {
     "💨": "5454232261144616726",
@@ -32,6 +33,7 @@ PREMIUM_EMOJI_IDS = {
     "🎯": "5350460637182993292",
     "⭐": "5438496463044752972",
     "👤": "5258011929993026890",
+    "💬": "5443038326535759644",
 }
 
 
@@ -68,7 +70,8 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
 
 def _shop_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]
+        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))],
+        [InlineKeyboardButton(text="🪪 Мой DSS ID", callback_data="dssid:own"), InlineKeyboardButton(text="🔎 Найти участника", callback_data="dssid:search")]
     ])
 
 
@@ -295,6 +298,92 @@ async def _broadcast(text: str):
     log.info("Broadcast finished sent=%s failed=%s total=%s", sent, failed, len(ids))
     if _bot and ADMIN_ID:
         await _bot.send_message(ADMIN_ID, f"✅ Рассылка завершена. Доставлено: {sent}, не доставлено: {failed}.")
+
+
+
+def _ticket_ids(raw: str | None) -> list[int]:
+    try:
+        values = json.loads(raw or "[]")
+        return [int(value) for value in values if int(value) > 0]
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return []
+
+
+def _append_ticket_ids(ticket, field: str, values: list[int]) -> None:
+    current = _ticket_ids(getattr(ticket, field, "[]"))
+    setattr(ticket, field, json.dumps(list(dict.fromkeys(current + [int(v) for v in values if v])), ensure_ascii=False))
+
+
+async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, initial_text: str) -> dict:
+    if _bot is None:
+        return {}
+    result = {}
+    prompt = f"💬 Обращение DSS SUPPORT #{ticket_id} создано. Продолжи диалог прямо здесь — отправь следующим сообщением уточнение или вопрос. Администратор ответит в этом чате."
+    try:
+        sent_user = await _bot.send_message(user_id, prompt, entities=_premium_entities(prompt), disable_web_page_preview=True)
+        result["user_bot_message_id"] = sent_user.message_id
+    except Exception:
+        log.exception("Не удалось отправить подтверждение DSS SUPPORT пользователю %s", user_id)
+    if ADMIN_ID:
+        try:
+            text = f"💬 НОВОЕ ОБРАЩЕНИЕ DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text}"
+            keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="Ответить", callback_data=f"support:reply:{ticket_id}"),
+                InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
+            ]])
+            sent_admin = await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
+            result["admin_bot_message_id"] = sent_admin.message_id
+        except Exception:
+            log.exception("Не удалось уведомить администратора о DSS SUPPORT #%s", ticket_id)
+    return result
+
+
+async def close_support_ticket(ticket_id: int) -> dict:
+    if _bot is None:
+        return {"closed": False, "deleted": 0, "failed": 0}
+    async with SessionLocal() as session:
+        ticket = await session.get(SupportTicket, ticket_id)
+        if not ticket:
+            return {"closed": False, "deleted": 0, "failed": 0}
+        if ticket.status == "closed":
+            return {"closed": True, "deleted": 0, "failed": 0}
+        ticket.status = "closed"
+        await session.commit()
+        user_id = ticket.user_id
+        user_ids = _ticket_ids(ticket.user_message_ids) + _ticket_ids(ticket.user_bot_message_ids)
+        admin_ids = _ticket_ids(ticket.admin_message_ids) + _ticket_ids(ticket.admin_bot_message_ids)
+    deleted = failed = 0
+    for chat_id, message_ids in ((user_id, user_ids), (ADMIN_ID, admin_ids)):
+        if not chat_id:
+            continue
+        for message_id in dict.fromkeys(message_ids):
+            try:
+                await _bot.delete_message(chat_id, message_id)
+                deleted += 1
+            except Exception:
+                failed += 1
+                log.info("Не удалось удалить сообщение DSS SUPPORT: chat=%s message=%s", chat_id, message_id)
+    return {"closed": True, "deleted": deleted, "failed": failed}
+
+
+async def _show_dss_profile(message: Message, public_code: str):
+    try:
+        from api import dss_id_public
+        data = await dss_id_public(public_code.strip().upper())
+    except Exception:
+        await answer_with_premium(message, "🪪 Такой DSS ID не найден или владелец закрыл публичный профиль.")
+        return
+    achievements = data.get("achievements") or []
+    lines = [
+        f"🪪 DSS ID · {data.get('public_code', '')}",
+        f"Участник: {data.get('display_name', 'DSS Member')}",
+        f"Уровень: {data.get('level', 'MEMBER')}",
+        f"Завершённых заказов: {int(data.get('orders_count') or 0)}",
+        "",
+        "DSS SHOWCASE:",
+    ]
+    lines.extend([f"✦ {item.get('title', 'Достижение')}" for item in achievements] or ["Публичных достижений пока нет."])
+    await answer_with_premium(message, "\n".join(lines))
 
 
 def _register_handlers(dp: Dispatcher) -> None:
