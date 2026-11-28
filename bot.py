@@ -68,7 +68,7 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
 
 def _shop_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🛍 Открыть магазин", web_app=WebAppInfo(url=MINIAPP_URL))]
+        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]
     ])
 
 
@@ -81,7 +81,7 @@ def _admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📦 Товары", callback_data="adm:products"), InlineKeyboardButton(text="➕ Добавить товар", callback_data="adm:add")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm:stats"), InlineKeyboardButton(text="🎟 Промокоды", callback_data="adm:promos")],
-        [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm:broadcast"), InlineKeyboardButton(text="🛍 Открыть Mini App", web_app=WebAppInfo(url=MINIAPP_URL))],
+        [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm:broadcast"), InlineKeyboardButton(text="Открыть Mini App", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))],
     ])
 
 
@@ -112,7 +112,7 @@ async def notify_admin(text: str, order_id: int | None = None) -> bool:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="📦 Начать сборку", callback_data=f"order:approve:{order_id}"),
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order_id}"),
-        ], [InlineKeyboardButton(text="🛍 Открыть админку", web_app=WebAppInfo(url=MINIAPP_URL))]])
+        ], [InlineKeyboardButton(text="Открыть админку", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]])
     try:
         await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
         return True
