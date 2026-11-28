@@ -23,7 +23,6 @@ log = logging.getLogger("dss.bot")
 BOT_USERNAME: str | None = None
 _bot: Bot | None = None
 ADMIN_FLOW: dict[int, dict] = {}
-USER_FLOW: dict[int, dict] = {}
 
 PREMIUM_EMOJI_IDS = {
     "💨": "5454232261144616726",
@@ -70,8 +69,7 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
 
 def _shop_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))],
-        [InlineKeyboardButton(text="🪪 Мой DSS ID", callback_data="dssid:own"), InlineKeyboardButton(text="🔎 Найти участника", callback_data="dssid:search")]
+        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]
     ])
 
 
@@ -366,26 +364,6 @@ async def close_support_ticket(ticket_id: int) -> dict:
     return {"closed": True, "deleted": deleted, "failed": failed}
 
 
-async def _show_dss_profile(message: Message, public_code: str):
-    try:
-        from api import dss_id_public
-        data = await dss_id_public(public_code.strip().upper())
-    except Exception:
-        await answer_with_premium(message, "🪪 Такой DSS ID не найден или владелец закрыл публичный профиль.")
-        return
-    achievements = data.get("achievements") or []
-    lines = [
-        f"🪪 DSS ID · {data.get('public_code', '')}",
-        f"Участник: {data.get('display_name', 'DSS Member')}",
-        f"Уровень: {data.get('level', 'MEMBER')}",
-        f"Завершённых заказов: {int(data.get('orders_count') or 0)}",
-        "",
-        "DSS SHOWCASE:",
-    ]
-    lines.extend([f"✦ {item.get('title', 'Достижение')}" for item in achievements] or ["Публичных достижений пока нет."])
-    await answer_with_premium(message, "\n".join(lines))
-
-
 
 async def _handle_support_user_message(message: Message):
     if _bot is None or not ADMIN_ID or not message.from_user:
@@ -453,24 +431,6 @@ def _register_handlers(dp: Dispatcher) -> None:
         if new_ref and referrer_id:
             await send_message_safe(referrer_id, "🔔 По вашей ссылке пришёл новый пользователь. Бонус появится после его первой подтверждённой покупки.")
         await answer_with_premium(message, "💨 DEAD SMOKE STORE\n\nКаталог, корзина, промокоды и заказы — в магазине ниже.", reply_markup=_shop_keyboard())
-        if len(parts) > 1 and parts[1].startswith("dssid_"):
-            await _show_dss_profile(message, parts[1][6:])
-
-
-    @dp.message(Command("dssid"))
-    async def dssid_command(message: Message):
-        args = (message.text or "").split(maxsplit=1)
-        if len(args) > 1:
-            await _show_dss_profile(message, args[1])
-            return
-        from api import _ensure_dss_identity
-        async with SessionLocal() as session:
-            identity = await _ensure_dss_identity(session, message.from_user.id)
-            await session.commit()
-            code, enabled = identity.public_code, bool(identity.public_enabled)
-        state_text = "открыт" if enabled else "закрыт"
-        await answer_with_premium(message, f"🪪 Твой DSS ID: {code}\nПубличный профиль: {state_text}\n\nЧтобы найти другого участника, нажми «Найти участника» или отправь /dssid DSS-XXXXXXXX.", reply_markup=_shop_keyboard())
-
     @dp.message(Command("myid"))
     async def myid(message: Message):
         if message.from_user:
@@ -664,22 +624,8 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("help"))
     async def help_command(message: Message):
-        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/dssid — мой DSS ID или поиск участника\n/support — открытые обращения DSS SUPPORT (админ)\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
 
 
-    @dp.callback_query(F.data.startswith("dssid:"))
-    async def dssid_callbacks(callback: CallbackQuery):
-        if callback.data == "dssid:own":
-            from api import _ensure_dss_identity
-            async with SessionLocal() as session:
-                identity = await _ensure_dss_identity(session, callback.from_user.id)
-                await session.commit()
-                code, enabled = identity.public_code, bool(identity.public_enabled)
-            await answer_with_premium(callback.message, f"🪪 Твой DSS ID: {code}\nПубличный профиль: {'открыт' if enabled else 'закрыт'}\n\nДля просмотра чужого профиля используй «Найти участника».")
-        else:
-            USER_FLOW[callback.from_user.id] = {"step": "dssid_search"}
-            await answer_with_premium(callback.message, "Отправь DSS ID участника в формате DSS-XXXXXXXX.")
-        await callback.answer()
 
     @dp.callback_query(F.data.startswith("support:"))
     async def support_callbacks(callback: CallbackQuery):
@@ -895,11 +841,6 @@ def _register_handlers(dp: Dispatcher) -> None:
     @dp.message()
     async def admin_flow_message(message: Message):
         if not message.from_user:
-            return
-        user_flow = USER_FLOW.get(message.from_user.id)
-        if user_flow and user_flow.get("step") == "dssid_search":
-            USER_FLOW.pop(message.from_user.id, None)
-            await _show_dss_profile(message, (message.text or "").strip())
             return
         if not _is_admin(message):
             await _handle_support_user_message(message)
