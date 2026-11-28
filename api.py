@@ -2652,13 +2652,9 @@ async def support_tickets(user: dict = Depends(current_user)):
         tickets = (await session.execute(select(SupportTicket).where(
             SupportTicket.user_id == user["id"]
         ).order_by(SupportTicket.updated_at.desc(), SupportTicket.id.desc()).limit(30))).scalars().all()
-        result = []
-        for ticket in tickets:
-            messages = (await session.execute(select(SupportMessage).where(
-                SupportMessage.ticket_id == ticket.id
-            ).order_by(SupportMessage.created_at, SupportMessage.id))).scalars().all()
-            result.append(_ticket_payload(ticket, messages))
-        return result
+        return [{"id": ticket.id, "subject": ticket.subject, "status": ticket.status,
+            "created_at": ticket.created_at.isoformat() if ticket.created_at else "",
+            "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else ""} for ticket in tickets]
 
 
 @app.post("/api/support/tickets")
@@ -2668,35 +2664,28 @@ async def support_ticket_create(data: dict, user: dict = Depends(current_user)):
     if not message or len(message) > 4000:
         raise HTTPException(400, "Сообщение должно содержать от 1 до 4000 символов.")
     async with SessionLocal() as session:
+        existing = (await session.execute(select(SupportTicket.id).where(
+            SupportTicket.user_id == user["id"], SupportTicket.status == "open"
+        ).limit(1))).first()
+        if existing:
+            raise HTTPException(409, "У тебя уже есть открытое обращение. Продолжи диалог с ботом или дождись его закрытия.")
         ticket = SupportTicket(user_id=user["id"], subject=subject or "Обращение в поддержку", status="open")
         session.add(ticket)
         await session.flush()
         session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=False, text=message))
         await session.commit()
-        try:
-            if ADMIN_ID:
-                await bot.send_message_safe(ADMIN_ID, f"💬 Новое обращение DSS SUPPORT #{ticket.id} от пользователя {user['id']}: {subject}")
-        except Exception:
-            log.exception("Не удалось уведомить администратора о новом обращении")
-        return {"ok": True, "ticket_id": ticket.id}
-
-
-@app.post("/api/support/tickets/{ticket_id}/messages")
-async def support_ticket_message(ticket_id: int, data: dict, user: dict = Depends(current_user)):
-    message = str(data.get("text") or "").strip()
-    if not message or len(message) > 4000:
-        raise HTTPException(400, "Сообщение должно содержать от 1 до 4000 символов.")
-    async with SessionLocal() as session:
-        ticket = await session.get(SupportTicket, ticket_id)
-        if not ticket or ticket.user_id != user["id"]:
-            raise HTTPException(404, "Обращение не найдено.")
-        if ticket.status == "closed":
-            raise HTTPException(409, "Обращение закрыто. Создай новое, если вопрос остался.")
-        session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=False, text=message))
-        ticket.status = "open"
-        ticket.updated_at = datetime.utcnow()
-        await session.commit()
-    return {"ok": True}
+        ticket_id = ticket.id
+    telegram_messages = await bot.notify_support_ticket(ticket_id, user["id"], subject, message)
+    if telegram_messages:
+        async with SessionLocal() as session:
+            ticket = await session.get(SupportTicket, ticket_id)
+            if ticket:
+                if telegram_messages.get("user_bot_message_id"):
+                    bot._append_ticket_ids(ticket, "user_bot_message_ids", [telegram_messages["user_bot_message_id"]])
+                if telegram_messages.get("admin_bot_message_id"):
+                    bot._append_ticket_ids(ticket, "admin_bot_message_ids", [telegram_messages["admin_bot_message_id"]])
+                await session.commit()
+    return {"ok": True, "ticket_id": ticket_id, "bot_username": bot.BOT_USERNAME}
 
 
 @app.get("/api/admin/support/tickets")
@@ -2710,46 +2699,20 @@ async def admin_support_tickets(status: str = "all", user: dict = Depends(admin_
         tickets = (await session.execute(query)).scalars().all()
         result = []
         for ticket in tickets:
-            messages = (await session.execute(select(SupportMessage).where(
-                SupportMessage.ticket_id == ticket.id
-            ).order_by(SupportMessage.created_at, SupportMessage.id))).scalars().all()
             user_record = await session.get(User, ticket.user_id)
-            payload = _ticket_payload(ticket, messages)
-            payload["user"] = {"id": ticket.user_id, "username": user_record.username if user_record else None}
-            result.append(payload)
+            result.append({"id": ticket.id, "subject": ticket.subject, "status": ticket.status,
+                "created_at": ticket.created_at.isoformat() if ticket.created_at else "",
+                "updated_at": ticket.updated_at.isoformat() if ticket.updated_at else "",
+                "user": {"id": ticket.user_id, "username": user_record.username if user_record else None}})
         return result
-
-
-@app.post("/api/admin/support/tickets/{ticket_id}/messages")
-async def admin_support_reply(ticket_id: int, data: dict, user: dict = Depends(admin_user)):
-    message = str(data.get("text") or "").strip()
-    if not message or len(message) > 4000:
-        raise HTTPException(400, "Ответ должен содержать от 1 до 4000 символов.")
-    async with SessionLocal() as session:
-        ticket = await session.get(SupportTicket, ticket_id)
-        if not ticket:
-            raise HTTPException(404, "Обращение не найдено.")
-        session.add(SupportMessage(ticket_id=ticket.id, sender_id=user["id"], is_admin=True, text=message))
-        ticket.status = "open"
-        ticket.updated_at = datetime.utcnow()
-        await session.commit()
-        try:
-            await bot.send_message_safe(ticket.user_id, f"💬 DSS SUPPORT ответил на обращение #{ticket.id}. Открой раздел поддержки в Mini App.")
-        except Exception:
-            log.exception("Не удалось уведомить покупателя об ответе поддержки")
-    return {"ok": True}
 
 
 @app.post("/api/admin/support/tickets/{ticket_id}/close")
 async def admin_support_close(ticket_id: int, user: dict = Depends(admin_user)):
-    async with SessionLocal() as session:
-        ticket = await session.get(SupportTicket, ticket_id)
-        if not ticket:
-            raise HTTPException(404, "Обращение не найдено.")
-        ticket.status = "closed"
-        ticket.updated_at = datetime.utcnow()
-        await session.commit()
-    return {"ok": True}
+    result = await bot.close_support_ticket(ticket_id)
+    if not result.get("closed"):
+        raise HTTPException(404, "Обращение не найдено.")
+    return {"ok": True, "deleted": result.get("deleted", 0), "failed": result.get("failed", 0)}
 
 
 @app.get("/api/id/me")
@@ -2762,7 +2725,7 @@ async def dss_id_me(user: dict = Depends(current_user)):
             showcase = []
         await session.commit()
         return {"public_code": identity.public_code, "public_enabled": bool(identity.public_enabled),
-            "showcase_keys": showcase}
+            "showcase_keys": showcase, "bot_username": bot.BOT_USERNAME}
 
 
 @app.put("/api/id/me")
