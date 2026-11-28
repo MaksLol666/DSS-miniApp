@@ -61,7 +61,7 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
     entities = _premium_entities(text)
     if entities and "entities" not in kwargs:
         kwargs["entities"] = entities
-    return await answer_with_premium(message, text, **kwargs)
+    return await message.answer(text, **kwargs)
 
 
 
