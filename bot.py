@@ -328,7 +328,7 @@ async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, init
         try:
             text = f"💬 НОВОЕ ОБРАЩЕНИЕ DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text}"
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-                InlineKeyboardButton(text="Ответить", callback_data=f"support:reply:{ticket_id}"),
+                InlineKeyboardButton(text="Ответить", icon_custom_emoji_id="5443038326535759644", callback_data=f"support:reply:{ticket_id}"),
                 InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
             ]])
             sent_admin = await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
@@ -388,7 +388,7 @@ async def _show_dss_profile(message: Message, public_code: str):
 
 
 async def _handle_support_user_message(message: Message):
-    if _bot is None or not message.from_user:
+    if _bot is None or not ADMIN_ID or not message.from_user:
         return
     text = (message.text or message.caption or "").strip()
     if not text or text.startswith("/"):
@@ -630,7 +630,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("help"))
     async def help_command(message: Message):
-        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
+        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/dssid — мой DSS ID или поиск участника\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
 
 
     @dp.callback_query(F.data.startswith("dssid:"))
@@ -889,7 +889,12 @@ def _register_handlers(dp: Dispatcher) -> None:
                 _append_ticket_ids(ticket, "admin_message_ids", [message.message_id])
                 await session.commit()
             reply_text = f"💬 DSS SUPPORT · #{ticket_id}\n\n{text}"
-            sent = await _bot.send_message(user_id, reply_text, entities=_premium_entities(reply_text), disable_web_page_preview=True)
+            try:
+                sent = await _bot.send_message(user_id, reply_text[:4096], entities=_premium_entities(reply_text[:4096]), disable_web_page_preview=True)
+            except Exception:
+                log.exception("Не удалось отправить ответ по DSS SUPPORT #%s пользователю %s", ticket_id, user_id)
+                await answer_with_premium(message, "Не удалось доставить ответ пользователю. Проверь, не заблокировал ли он бота.")
+                return
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if ticket:
