@@ -624,7 +624,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("help"))
     async def help_command(message: Message):
-
+        await answer_with_premium(message, "Команды:\n/start — открыть магазин\n/support — открытые обращения DSS SUPPORT (админ)\n/admin — меню управления\n/stats — статистика\n/broadcast — рассылка\n/newpromo — создать промокод\n/allpromos — активные промокоды\n/user — управление пользователем\n/wipeusers — сброс статистики пользователей\n/cancel — отмена действия")
 
 
     @dp.callback_query(F.data.startswith("support:"))
