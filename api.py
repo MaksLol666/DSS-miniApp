@@ -2725,7 +2725,8 @@ async def dss_id_me(user: dict = Depends(current_user)):
             showcase = []
         await session.commit()
         return {"public_code": identity.public_code, "public_enabled": bool(identity.public_enabled),
-            "showcase_keys": showcase}
+            "showcase_keys": showcase,
+            "created_at": identity.created_at.isoformat() if identity.created_at else None}
 
 
 @app.put("/api/id/me")
@@ -2780,8 +2781,12 @@ async def dss_id_public(public_code: str, user: dict = Depends(current_user)):
         achievement_map = {item["key"]: item for item in config.get("achievements", CLUB_ACHIEVEMENTS)}
         achievements = [achievement_map[key] for key in keys if key in unlocked and key in achievement_map]
         cosmetics = await _public_club_cosmetics(session, [identity.user_id])
+        account = await session.get(ClubAccount, identity.user_id)
         return {"public_code": identity.public_code, "display_name": record.username or "DSS Member",
-            "level": levels[level_index]["title"], "orders_count": int(club["orders"]),
+            "username": record.username or "", "level": levels[level_index]["title"],
+            "dcp_balance": int(account.balance or 0) if account else 0,
+            "orders_count": int(club["orders"]), "total_spent": float(record.balance or 0),
+            "identity_created_at": identity.created_at.isoformat() if identity.created_at else None,
             "achievements": achievements, "cosmetics": cosmetics.get(identity.user_id, {})}
 
 
