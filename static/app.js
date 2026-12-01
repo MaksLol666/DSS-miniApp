@@ -507,8 +507,62 @@ function renderClub() {
 
 function renderPublicDss(data){const c=data.cosmetics||{},badge=c.badge,frame=c.frame;return '<div class="dss-id-card"><div class="eyebrow">DEAD SMOKE STORE · VERIFIED MEMBER</div><div class="dss-id-code">'+esc(data.public_code)+'</div><h1>'+esc(data.display_name)+'</h1><div class="dss-public-rank">'+esc(data.level)+'</div><div class="metric-grid"><div class="metric"><div class="metric-value">'+Number(data.orders_count||0)+'</div><div class="metric-label">Завершённых заказов</div></div><div class="metric"><div class="metric-value">'+(data.achievements||[]).length+'</div><div class="metric-label">Витринных достижений</div></div></div></div><h2 class="section-title">DSS SHOWCASE</h2>'+(data.achievements||[]).map(x=>'<article class="club-achievement is-unlocked"><div class="club-achievement-mark">'+esc(x.icon||'✦')+'</div><div class="club-achievement-copy"><b>'+esc(x.title)+'</b><div class="item-sub">'+esc(x.description||'')+'</div></div></article>').join('')+'<div class="item-sub">Публичный профиль DSS. Данные опубликованы владельцем.</div>';}
 function renderAchievements(){const a=(state.clubActivities&&state.clubActivities.achievements)||[],u=a.filter(x=>x.unlocked),l=a.filter(x=>!x.unlocked),card=x=>'<article class="club-achievement '+(x.unlocked?'is-unlocked':'is-locked')+'"><div class="club-achievement-mark">'+esc(x.icon||'✦')+'</div><div class="club-achievement-copy"><b>'+esc(x.title)+'</b><div class="item-sub">'+esc(x.description||'')+'</div><div class="item-sub">'+(x.unlocked?'ПОЛУЧЕНО':'ЗАКРЫТО')+'</div></div></article>';return '<div class="section-head"><div><h1 class="section-title">Витрина достижений</h1><div class="section-sub">Твои трофеи DSS CLUB</div></div><button class="mini-link" data-action="go" data-page="profile">← Назад</button></div><div class="metric-grid"><div class="metric"><div class="metric-value">'+u.length+'</div><div class="metric-label">Получено</div></div><div class="metric"><div class="metric-value">'+a.length+'</div><div class="metric-label">Всего</div></div></div><h2 class="section-title">Полученные</h2>'+(u.length?u.map(card).join(''):'<div class="empty">Пока нет достижений.</div>')+'<h2 class="section-title">Коллекция</h2>'+l.map(card).join('')+'<button class="primary full-button" data-action="go" data-page="showcase">Собрать DSS SHOWCASE →</button>';}
-function renderPublicDssProfile(){const p=state.publicDssProfile;if(!p)return '';const achievements=p.achievements||[];return '<div class="dss-id-card"><div class="eyebrow">ПУБЛИЧНЫЙ ПРОФИЛЬ УЧАСТНИКА</div><div class="dss-id-code">'+esc(p.public_code)+'</div><h2>'+esc(p.display_name||'DSS Member')+'</h2><span class="dss-public-rank">'+esc(p.level||'MEMBER')+'</span><div class="metric-grid"><div class="metric"><div class="metric-value">'+Number(p.orders_count||0)+'</div><div class="metric-label">Завершённых заказов</div></div><div class="metric"><div class="metric-value">'+achievements.length+'</div><div class="metric-label">Достижений в SHOWCASE</div></div></div><h3 class="section-title">DSS SHOWCASE</h3>'+(achievements.length?achievements.map(x=>'<div class="summary-line"><span>'+esc(x.icon||'✦')+' '+esc(x.title||'Достижение')+'</span></div>').join(''):'<p class="item-sub">Участник пока не добавил достижения в витрину.</p>')+'</div>';}
-function renderDssId(){const d=state.dssIdentity||{};return '<h1 class="section-title">DSS ID</h1><div class="dss-id-card"><div class="eyebrow">DEAD SMOKE STORE · MEMBER ID</div><div class="dss-id-code">'+esc(d.public_code||'')+'</div><p class="item-sub">Твой уникальный код участника. Публичный профиль выключен по умолчанию. При публикации будут видны имя, клубный уровень, количество заказов и выбранные достижения. Контакты и адреса не публикуются.</p></div><div class="card"><button class="'+(d.public_enabled?'danger':'primary')+' full-button" data-action="toggle-public-id">'+(d.public_enabled?'Скрыть профиль':'Опубликовать DSS ID')+'</button><button class="secondary full-button" data-action="go" data-page="showcase">Настроить SHOWCASE</button><button class="secondary full-button" data-action="go" data-page="profile">Назад</button></div><div class="section-head"><div><h2 class="section-title">Найти участника</h2><div class="section-sub">Введи полный код DSS ID</div></div></div><form id="dss-id-search-form" class="card"><label class="field-label">DSS ID</label><input class="field" name="public_code" type="text" maxlength="12" minlength="12" placeholder="DSS-XXXXXXXX" autocomplete="off" autocapitalize="characters" required><button class="primary full-button" type="submit">Найти участника</button></form>'+renderPublicDssProfile();}
+function renderPublicDssProfile(){
+  const p=state.publicDssProfile;
+  if(!p)return '';
+  const achievements=p.achievements||[];
+  const meta=clubLevelMeta(p.level);
+  const cosmetics=p.cosmetics||{};
+  const avatar=cosmetics.avatar;
+  const frame=cosmetics.frame;
+  const rainbowFrame=!!(frame&&String(frame.card_accent||'').toLowerCase()==='rainbow');
+  const frameStyle=frame&&!rainbowFrame?'--avatar-frame-accent:'+esc(frame.card_accent||'#c49aff')+';--avatar-frame-secondary:'+esc(frame.card_primary||'#241333')+';':'';
+  const frameClass=frame?' has-avatar-frame avatar-frame-'+(rainbowFrame?'rainbow':esc(frame.card_animation||'pulse')):'';
+  const avatarHtml=avatar&&avatar.image_url?'<img src="'+esc(avatar.image_url)+'" alt="" class="profile-avatar-image">':'<span class="profile-avatar-glyph">'+esc(avatar?avatar.icon||'✦':'◉')+'</span>';
+  const displayName=p.username?'@'+String(p.username).replace(/^@/,''):(p.display_name||'DSS Member');
+  return '<section class="dss-id-card dss-id-'+meta.tone+' dss-id-public"><div class="dss-id-card-glow"></div>'+
+    '<div class="dss-id-top"><span>DEAD SMOKE STORE</span><span>PUBLIC MEMBER</span></div>'+
+    '<div class="dss-id-main"><div class="profile-avatar dss-id-avatar'+frameClass+'" style="'+frameStyle+'">'+avatarHtml+'</div>'+
+    '<div class="dss-id-person"><div class="dss-id-person-name">'+esc(displayName)+'</div><div class="dss-id-person-caption">УЧАСТНИК DSS CLUB</div>'+
+    '<div class="dss-id-rank"><span>'+clubCrestSvg(meta.tone)+'</span><b>'+esc(p.level||'MEMBER')+'</b></div></div></div>'+
+    '<div class="dss-id-balance"><span>КЛУБНЫЙ БАЛАНС</span><strong>'+Number(p.dcp_balance||0).toLocaleString('ru-RU')+' <small>DCP</small></strong></div>'+
+    '<div class="dss-id-stats"><div><strong>'+Number(p.orders_count||0)+'</strong><span>ЗАКАЗОВ</span></div><div><strong>'+money(p.total_spent||0)+'</strong><span>ПОКУПКИ</span></div><div><strong>'+dateText(p.identity_created_at)+'</strong><span>DSS ID С</span></div></div>'+
+    '<div class="dss-id-code-row"><span>УНИКАЛЬНЫЙ КОД</span><b>'+esc(p.public_code)+'</b></div></section>'+
+    '<section class="dss-id-showcase"><div class="section-head"><div><h3 class="section-title">DSS SHOWCASE</h3><div class="section-sub">Достижения участника</div></div><span class="dss-id-showcase-count">'+achievements.length+'</span></div>'+
+    (achievements.length?achievements.map(x=>'<div class="dss-id-achievement"><span>'+esc(x.icon||'✦')+'</span><b>'+esc(x.title||'Достижение')+'</b></div>').join(''):'<p class="item-sub">Участник пока не добавил достижения в витрину.</p>')+'</section>';
+}
+function renderDssId(){
+  const d=state.dssIdentity||{};
+  const p=state.profile||{};
+  const club=state.club||{};
+  const meta=clubLevelMeta(club.level_title||club.level);
+  const cosmetics=(state.clubActivities&&state.clubActivities.cosmetics)||[];
+  const avatarCosmetic=cosmetics.find(x=>x.kind==='avatar'&&x.equipped);
+  const frame=cosmetics.find(x=>x.kind==='frame'&&x.equipped);
+  const rainbowFrame=!!(frame&&String(frame.card_accent||'').toLowerCase()==='rainbow');
+  const frameStyle=frame&&!rainbowFrame?'--avatar-frame-accent:'+esc(frame.card_accent||'#c49aff')+';--avatar-frame-secondary:'+esc(frame.card_primary||'#241333')+';':'';
+  const frameClass=frame?' has-avatar-frame avatar-frame-'+(rainbowFrame?'rainbow':esc(frame.card_animation||'pulse')):'';
+  const avatarUrl=avatarCosmetic&&avatarCosmetic.image_url?avatarCosmetic.image_url:p.photo_url;
+  const avatarHtml=avatarCosmetic?(avatarCosmetic.image_url?'<img src="'+esc(avatarCosmetic.image_url)+'" alt="" class="profile-avatar-image">':'<span class="profile-avatar-glyph">'+esc(avatarCosmetic.icon||'✦')+'</span>'):(avatarUrl?'<img src="'+esc(avatarUrl)+'" alt="" class="profile-avatar-image">':'<span class="profile-avatar-glyph">◉</span>');
+  const normalName=[p.first_name,p.last_name].filter(Boolean).join(' ').trim()||p.username||'Участник DSS';
+  const shownName=d.public_enabled&&p.telegram_username?'@'+String(p.telegram_username).replace(/^@/,''):normalName;
+  return '<div class="section-head"><div><h1 class="section-title">DSS ID 2.0</h1><div class="section-sub">Твоя клубная карта участника</div></div></div>'+
+    '<section class="dss-id-card dss-id-'+meta.tone+'"><div class="dss-id-card-glow"></div>'+
+    '<div class="dss-id-top"><span>DEAD SMOKE STORE</span><span>MEMBERSHIP · EST. DSS</span></div>'+
+    '<div class="dss-id-main"><div class="profile-avatar dss-id-avatar'+frameClass+'" style="'+frameStyle+'">'+avatarHtml+'</div>'+
+    '<div class="dss-id-person"><div class="dss-id-person-name">'+esc(shownName)+'</div><div class="dss-id-person-caption">'+(d.public_enabled?'ПУБЛИЧНЫЙ ПРОФИЛЬ':'ЛИЧНЫЙ ПРОФИЛЬ')+'</div>'+
+    '<div class="dss-id-rank"><span>'+clubCrestSvg(meta.tone)+'</span><b>'+esc(club.level_title||'MEMBER')+'</b></div></div></div>'+
+    '<div class="dss-id-balance"><span>ТВОЙ БАЛАНС</span><strong>'+Number(club.balance||0).toLocaleString('ru-RU')+' <small>DCP</small></strong></div>'+
+    '<div class="dss-id-stats"><div><strong>'+Number(p.orders_count||0)+'</strong><span>ЗАКАЗОВ</span></div><div><strong>'+money(p.balance||0)+'</strong><span>ПОКУПКИ</span></div><div><strong>'+dateText(d.created_at)+'</strong><span>DSS ID С</span></div></div>'+
+    '<div class="dss-id-code-row"><span>ТВОЙ УНИКАЛЬНЫЙ КОД</span><b>'+esc(d.public_code||'')+'</b></div></section>'+
+    '<div class="card dss-id-controls"><div class="row"><div><b>Видимость профиля</b><div class="item-sub">'+(d.public_enabled?'Участники могут найти твою карту по полному коду.':'Профиль закрыт и не отображается в поиске.')+'</div></div><span class="dss-id-visibility '+(d.public_enabled?'is-public':'')+'">'+(d.public_enabled?'ОТКРЫТ':'ЗАКРЫТ')+'</span></div>'+
+    '<button class="'+(d.public_enabled?'danger':'primary')+' full-button" data-action="toggle-public-id">'+(d.public_enabled?'Закрыть профиль':'Опубликовать DSS ID')+'</button>'+
+    '<button class="secondary full-button" data-action="go" data-page="showcase">Настроить SHOWCASE</button>'+
+    '<button class="secondary full-button" data-action="go" data-page="profile">Назад в профиль</button></div>'+
+    '<div class="section-head"><div><h2 class="section-title">Найти участника</h2><div class="section-sub">По полному коду DSS ID</div></div></div>'+
+    '<form id="dss-id-search-form" class="card"><label class="field-label">Код участника</label><input class="field" name="public_code" type="text" maxlength="12" minlength="12" placeholder="DSS-XXXXXXXX" autocomplete="off" autocapitalize="characters" required><button class="primary full-button" type="submit">Найти участника</button></form>'+
+    renderPublicDssProfile();
+}
 function renderShowcase(){const d=state.dssIdentity||{},a=(state.clubActivities&&state.clubActivities.achievements)||[],sel=new Set(d.showcase_keys||[]),u=a.filter(x=>x.unlocked);return '<div class="section-head"><div><h1 class="section-title">DSS SHOWCASE</h1><div class="section-sub">Персональная коллекция достижений</div></div><button class="mini-link" data-action="go" data-page="profile">← Назад</button></div><div class="card"><p class="item-sub">Выбери до 12 достижений для публичной витрины. Они будут видны только при включённом DSS ID.</p>'+(u.length?u.map(x=>'<label class="showcase-option"><input type="checkbox" data-showcase-key="'+esc(x.key)+'" '+(sel.has(x.key)?'checked':'')+'><span>'+esc(x.icon||'✦')+' '+esc(x.title)+'</span></label>').join(''):'<div class="empty">Сначала получи достижение.</div>')+'<button class="primary full-button" data-action="save-showcase">Сохранить витрину</button></div><button class="secondary full-button" data-action="go" data-page="dssid">К DSS ID</button>';}
 function renderSupport(){
  const tickets=state.supportTickets||[],active=tickets.find(t=>t.status==='open');
@@ -674,7 +728,7 @@ async function loadPage(page) {
   if (page === 'profile') state.profile = await api('/api/profile');
   if(page==='support') state.supportTickets=await api('/api/support/tickets');
   if(page==='achievements') state.clubActivities=await api('/api/club/activities');
-  if(page==='dssid'||page==='showcase'){const d=await Promise.all([api('/api/id/me'),api('/api/club/activities')]);state.dssIdentity=d[0];state.clubActivities=d[1];}
+  if(page==='dssid'||page==='showcase'){const d=await Promise.all([api('/api/id/me'),api('/api/club/activities'),api('/api/club'),api('/api/profile')]);state.dssIdentity=d[0];state.clubActivities=d[1];state.club=d[2];state.profile=d[3];}
   if (page === 'club') { const data = await Promise.all([api('/api/club/activities'), api('/api/club')]); state.clubActivities = data[0]; state.club = data[1]; applyClubTheme(); }
   if (page === 'promos') state.promos = await api('/api/promos');
   if (page === 'leaders') {
