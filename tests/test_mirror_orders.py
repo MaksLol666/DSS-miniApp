@@ -20,6 +20,19 @@ from mirrors.security import encrypt_bot_token
 
 
 class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
+    def test_primary_admin_identity_works_inside_mirror_context(self):
+        from types import SimpleNamespace
+        mirror_token = api.bot._ACTIVE_MIRROR_ID.set(987654)
+        try:
+            self.assertTrue(api.bot._is_root_admin(SimpleNamespace(
+                from_user=SimpleNamespace(id=api.bot.ADMIN_ID)
+            )))
+            self.assertFalse(api.bot._is_root_admin(SimpleNamespace(
+                from_user=SimpleNamespace(id=api.bot.ADMIN_ID + 1)
+            )))
+        finally:
+            api.bot._ACTIVE_MIRROR_ID.reset(mirror_token)
+
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         async with self.engine.begin() as connection:
