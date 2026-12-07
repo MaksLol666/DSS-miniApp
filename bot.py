@@ -954,6 +954,9 @@ def _register_handlers(dp: Dispatcher) -> None:
         if not message.from_user:
             return
         if not _is_admin(message):
+            if _current_mirror_id() is not None:
+                await answer_with_premium(message, "Для поддержки открой вкладку DSS SUPPORT в Mini App. Диалог продолжится в основном DSS-боте.")
+                return
             await _handle_support_user_message(message)
             return
         flow = _current_admin_flow().get(message.from_user.id)
