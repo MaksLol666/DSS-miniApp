@@ -647,11 +647,13 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
     activated = await _activate_mirror(mirror_id, user["id"], award_creation=True)
     async with SessionLocal() as session:
         mirror = await session.get(Mirror, mirror_id)
+        settings = await _mirror_settings(session)
         return {
             "id": mirror_id,
             "username": mirror.username if mirror else bot_info["username"],
             "first_name": mirror.first_name if mirror else bot_info["first_name"],
             "status": mirror.status if mirror else "error",
+            "creation_reward": int(settings["creation_reward"]) if activated else 0,
             "message": "Зеркало успешно подключено." if activated else "Бот проверен, но webhook не удалось активировать. Повтори активацию позже.",
         }
 
