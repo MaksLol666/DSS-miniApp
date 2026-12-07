@@ -936,8 +936,15 @@ def _register_handlers(dp: Dispatcher) -> None:
                 mirror_id=_current_mirror_id(), owner_id=_current_admin_id(),
             )
             await callback.message.edit_reply_markup(reply_markup=None)
-            await callback.answer("Заказ принят" if decision == "approve" else "Заказ отклонён")
-            await answer_with_premium(callback.message, f"{'✅ Заказ' if decision == 'approve' else '❌ Заказ'} №{order_id} обработан.")
+            action_labels = {
+                "approve": "Начата сборка",
+                "reject": "Заказ отклонён",
+                "assembled": "Заказ собран",
+                "in_transit": "Заказ передан в доставку",
+                "complete": "Заказ завершён",
+            }
+            await callback.answer(action_labels[decision])
+            await answer_with_premium(callback.message, f"✅ Заказ №{order_id}: {action_labels[decision]}.")
         except Exception as exc:
             log.exception("Order callback failed")
             await callback.answer(str(getattr(exc, "detail", "Не удалось обработать заказ.")), show_alert=True)
