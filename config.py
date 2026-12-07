@@ -30,4 +30,4 @@ REVIEWS_CHANNEL_USERNAME = os.getenv("REVIEWS_CHANNEL_USERNAME", "@OTZOV_DSS").s
 
 # DSS MIRRORS: token encryption key (Fernet) and public webhook origin.
 MIRROR_ENCRYPTION_KEY = os.getenv("MIRROR_ENCRYPTION_KEY", "").strip()
-MIRROR_WEBHOOK_BASE_URL = os.getenv("MIRROR_WEBHOOK_BASE_URL", MINIAPP_URL).strip().rstrip("/")
+MIRROR_WEBHOOK_BASE_URL = os.getenv("MIRROR_WEBHOOK_BASE_URL", "").strip().rstrip("/") or MINIAPP_URL
