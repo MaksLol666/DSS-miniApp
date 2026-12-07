@@ -777,7 +777,7 @@ async def owner_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dic
             raise HTTPException(404, "Зеркало не найдено.")
         if mirror.status == "banned":
             raise HTTPException(403, "Зеркало заблокировано администратором.")
-        if status == "pending" and mirror.status in {"disabled", "error"}:
+        if status == "pending" and mirror.status in {"disabled", "error", "pending"}:
             mirror.status = "pending"
             await _write_mirror_event(session, mirror.id, user["id"], "owner_reactivation_requested", {})
             await session.commit()
@@ -3364,7 +3364,7 @@ async def add_review(
     saved_path: Path | None = None
     async with SessionLocal() as session:
         order = await session.get(Order, order_id)
-        if not order or order.user_id != uid or order.status != "completed":
+        if not order or order.user_id != uid or order.mirror_id != user.get("mirror_id") or order.status != "completed":
             raise HTTPException(400, "Отзыв можно оставить только к своему подтверждённому заказу.")
         exists = (await session.execute(select(Review.id).where(Review.order_id == order_id))).first()
         if exists:
