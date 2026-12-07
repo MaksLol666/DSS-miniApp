@@ -17,7 +17,7 @@ from sqlalchemy import delete, func, select, update
 
 from config import ADMIN_ID, BOT_TOKEN, DELIVERY_PRICE, MINIAPP_URL, REVIEWS_CHANNEL_ID
 from database.db import SessionLocal
-from database.models import User, Product, Category, Order, OrderItem, Promocode, CartPromo, Review, SupportTicket, SupportMessage
+from database.models import User, Product, Category, Order, OrderItem, Promocode, CartPromo, Review, SupportTicket, SupportMessage, Mirror
 from image_utils import optimize_product_image
 
 log = logging.getLogger("dss.bot")
@@ -127,6 +127,61 @@ def _mirror_order_keyboard(order: Order) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[actions]) if actions else InlineKeyboardMarkup(inline_keyboard=[])
 
 
+async def _show_all_orders(message: Message) -> None:
+    """Show active orders from the main DSS shop and every active mirror to the global admin."""
+    active = ("accepted", "assembling", "assembled", "in_transit")
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(Order, Mirror)
+            .outerjoin(Mirror, Order.mirror_id == Mirror.id)
+            .where(Order.status.in_(active))
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(50)
+        )).all()
+        details = []
+        for order, mirror in rows:
+            items = (await session.execute(
+                select(OrderItem).where(OrderItem.order_id == order.id).order_by(OrderItem.id)
+            )).scalars().all()
+            details.append((order, mirror, items))
+    if not details:
+        await answer_with_premium(
+            message,
+            "📦 Сейчас нет заказов, ожидающих обработки — ни в основном магазине, ни в зеркалах.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data="adm:orders")],
+                [InlineKeyboardButton(text="⬅️ Меню", callback_data="adm:menu")],
+            ]),
+        )
+        return
+    for order, mirror, items in details:
+        source = "Основной DSS" if order.mirror_id is None else f"Зеркало @{mirror.username if mirror else 'неизвестно'}"
+        item_lines = [
+            f"• {item.brand_snapshot or 'Товар'} — {item.flavor_snapshot or ''} × {int(item.quantity or 1)}"
+            for item in items
+        ]
+        delivery = "Самовывоз" if order.delivery_type == "pickup" else (
+            f"СДЭК · {order.delivery_name or ''} · {order.delivery_phone or ''} · {order.delivery_address or ''}"
+        )
+        text = (
+            f"📦 ЗАКАЗ DSS-{order.id:06d}\n"
+            f"Магазин: {source}\n"
+            f"Статус: {order.status}\n"
+            f"Покупатель: ID {order.user_id}\n"
+            f"Сумма: {float(order.total):.0f} ₽\n"
+            f"Получение: {delivery}\n\n" + "\n".join(item_lines)
+        )
+        await answer_with_premium(message, text, reply_markup=_mirror_order_keyboard(order))
+    await answer_with_premium(
+        message,
+        f"Показано активных заказов: {len(details)}. Можно обновить список командой /orders.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔄 Обновить список", callback_data="adm:orders")],
+            [InlineKeyboardButton(text="⬅️ Меню", callback_data="adm:menu")],
+        ]),
+    )
+
+
 async def _show_mirror_orders(message: Message) -> None:
     mirror_id = _current_mirror_id()
     if mirror_id is None:
@@ -167,6 +222,7 @@ def _is_admin(message_or_user) -> bool:
 
 def _admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📦 Заказы всех магазинов", callback_data="adm:orders")],
         [InlineKeyboardButton(text="📦 Товары", callback_data="adm:products"), InlineKeyboardButton(text="➕ Добавить товар", callback_data="adm:add")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm:stats"), InlineKeyboardButton(text="🎟 Промокоды", callback_data="adm:promos")],
         [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm:broadcast"), InlineKeyboardButton(text="Открыть Mini App", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=_current_miniapp_url()))],
@@ -534,6 +590,13 @@ def _register_handlers(dp: Dispatcher) -> None:
             return
         await answer_with_premium(message, "👑 DEAD SMOKE STORE — управление магазином\n\nВыбери нужный раздел:", reply_markup=_admin_menu())
 
+    @dp.message(Command("orders"))
+    async def all_orders_command(message: Message):
+        if not _is_global_admin(message):
+            await answer_with_premium(message, "Команда доступна только главному администратору в основном DSS-боте.")
+            return
+        await _show_all_orders(message)
+
     @dp.message(Command("stats"))
     async def stats(message: Message):
         if not _is_admin(message):
@@ -756,6 +819,8 @@ def _register_handlers(dp: Dispatcher) -> None:
         action = data[1]
         if action == "menu":
             await callback.message.edit_text("👑 Управление Dead Smoke Store", reply_markup=_admin_menu())
+        elif action == "orders":
+            await _show_all_orders(callback.message)
         elif action == "products":
             await _show_products(callback.message)
         elif action == "stats":
@@ -922,7 +987,12 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.callback_query(F.data.startswith("order:"))
     async def order_callbacks(callback: CallbackQuery):
-        if not _is_admin(callback):
+        mirror_context = _current_mirror_id()
+        if mirror_context is None:
+            if not _is_global_admin(callback):
+                await callback.answer("Нет доступа", show_alert=True)
+                return
+        elif not _is_admin(callback):
             await callback.answer("Нет доступа", show_alert=True)
             return
         try:
@@ -930,11 +1000,25 @@ def _register_handlers(dp: Dispatcher) -> None:
             order_id = int(order_id_s)
             if decision not in {"approve", "reject", "assembled", "in_transit", "complete"}:
                 raise ValueError("Неизвестное действие с заказом.")
-            from api import _process_order
-            result = await _process_order(
-                order_id, decision,
-                mirror_id=_current_mirror_id(), owner_id=_current_admin_id(),
-            )
+            if mirror_context is None:
+                from api import _set_order_status
+                target_status = {
+                    "approve": "assembling",
+                    "reject": "rejected",
+                    "assembled": "assembled",
+                    "in_transit": "in_transit",
+                    "complete": "completed",
+                }[decision]
+                result = await _set_order_status(
+                    order_id, target_status, actor_id=_current_admin_id(),
+                    enforce_mirror_scope=False,
+                )
+            else:
+                from api import _process_order
+                result = await _process_order(
+                    order_id, decision,
+                    mirror_id=mirror_context, owner_id=_current_admin_id(),
+                )
             await callback.message.edit_reply_markup(reply_markup=None)
             action_labels = {
                 "approve": "Начата сборка",
