@@ -105,6 +105,12 @@ def _shop_keyboard() -> InlineKeyboardMarkup:
 
 
 
+def _is_root_admin(message_or_user) -> bool:
+    """Identify the primary DSS administrator regardless of the active bot context."""
+    user = getattr(message_or_user, "from_user", message_or_user)
+    return bool(user and getattr(user, "id", None) == ADMIN_ID)
+
+
 def _is_global_admin(message_or_user) -> bool:
     return _current_mirror_id() is None and _is_admin(message_or_user)
 
@@ -149,7 +155,7 @@ async def _show_all_orders(message: Message) -> None:
             message,
             "📦 Сейчас нет заказов, ожидающих обработки — ни в основном магазине, ни в зеркалах.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="🔄 Обновить", callback_data="adm:orders")],
+                [InlineKeyboardButton(text="🔄 Обновить", callback_data="orders_all:refresh")],
                 [InlineKeyboardButton(text="⬅️ Меню", callback_data="adm:menu")],
             ]),
         )
@@ -176,7 +182,7 @@ async def _show_all_orders(message: Message) -> None:
         message,
         f"Показано активных заказов: {len(details)}. Можно обновить список командой /orders.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔄 Обновить список", callback_data="adm:orders")],
+            [InlineKeyboardButton(text="🔄 Обновить список", callback_data="orders_all:refresh")],
             [InlineKeyboardButton(text="⬅️ Меню", callback_data="adm:menu")],
         ]),
     )
@@ -593,7 +599,14 @@ def _register_handlers(dp: Dispatcher) -> None:
     @dp.message(Command("orders"))
     async def all_orders_command(message: Message):
         if not _is_global_admin(message):
-            await answer_with_premium(message, "Команда доступна только главному администратору в основном DSS-боте.")
+            await answer_with_premium(message, "Команда /orders доступна главному администратору в основном DSS-боте.")
+            return
+        await _show_all_orders(message)
+
+    @dp.message(Command("orders_all"))
+    async def emergency_all_orders_command(message: Message):
+        if not _is_root_admin(message):
+            await answer_with_premium(message, "Команда доступна только главному администратору DSS.")
             return
         await _show_all_orders(message)
 
@@ -985,14 +998,23 @@ def _register_handlers(dp: Dispatcher) -> None:
             log.exception("Review moderation callback failed")
             await callback.answer("Не удалось обработать отзыв.", show_alert=True)
 
+    @dp.callback_query(F.data.startswith("orders_all:"))
+    async def emergency_orders_refresh(callback: CallbackQuery):
+        if not _is_root_admin(callback):
+            await callback.answer("Нет доступа", show_alert=True)
+            return
+        await _show_all_orders(callback.message)
+        await callback.answer("Список обновлён")
+
     @dp.callback_query(F.data.startswith("order:"))
     async def order_callbacks(callback: CallbackQuery):
         mirror_context = _current_mirror_id()
+        root_admin = _is_root_admin(callback)
         if mirror_context is None:
             if not _is_global_admin(callback):
                 await callback.answer("Нет доступа", show_alert=True)
                 return
-        elif not _is_admin(callback):
+        elif not root_admin and not _is_admin(callback):
             await callback.answer("Нет доступа", show_alert=True)
             return
         try:
@@ -1000,7 +1022,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             order_id = int(order_id_s)
             if decision not in {"approve", "reject", "assembled", "in_transit", "complete"}:
                 raise ValueError("Неизвестное действие с заказом.")
-            if mirror_context is None:
+            if mirror_context is None or root_admin:
                 from api import _set_order_status
                 target_status = {
                     "approve": "assembling",
