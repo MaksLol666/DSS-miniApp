@@ -4,13 +4,14 @@ import json
 import re
 import math
 import secrets
+from contextvars import ContextVar
 from pathlib import Path
 from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramForbiddenError, TelegramNetworkError, TelegramServerError
 from aiogram.filters import Command, CommandStart
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, WebAppInfo, CallbackQuery, FSInputFile
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity, WebAppInfo, CallbackQuery, FSInputFile, Update
 
 from sqlalchemy import delete, func, select, update
 
@@ -23,6 +24,36 @@ log = logging.getLogger("dss.bot")
 BOT_USERNAME: str | None = None
 _bot: Bot | None = None
 ADMIN_FLOW: dict[int, dict] = {}
+
+_ACTIVE_BOT: ContextVar[Bot | None] = ContextVar("dss_active_bot", default=None)
+_ACTIVE_ADMIN_ID: ContextVar[int | None] = ContextVar("dss_active_admin_id", default=None)
+_ACTIVE_ADMIN_FLOW: ContextVar[dict | None] = ContextVar("dss_active_admin_flow", default=None)
+_ACTIVE_MINIAPP_URL: ContextVar[str | None] = ContextVar("dss_active_miniapp_url", default=None)
+_ACTIVE_MIRROR_ID: ContextVar[int | None] = ContextVar("dss_active_mirror_id", default=None)
+
+
+def _current_bot() -> Bot | None:
+    contextual = _ACTIVE_BOT.get()
+    return contextual if contextual is not None else _bot
+
+
+def _current_admin_id() -> int:
+    contextual = _ACTIVE_ADMIN_ID.get()
+    return contextual if contextual is not None else ADMIN_ID
+
+
+def _current_admin_flow() -> dict[int, dict]:
+    contextual = _ACTIVE_ADMIN_FLOW.get()
+    return contextual if contextual is not None else ADMIN_FLOW
+
+
+def _current_miniapp_url() -> str:
+    contextual = _ACTIVE_MINIAPP_URL.get()
+    return contextual if contextual else MINIAPP_URL
+
+
+def _current_mirror_id() -> int | None:
+    return _ACTIVE_MIRROR_ID.get()
 
 PREMIUM_EMOJI_IDS = {
     "💨": "5454232261144616726",
@@ -69,28 +100,28 @@ async def answer_with_premium(message: Message, text: str, **kwargs):
 
 def _shop_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]
+        [InlineKeyboardButton(text="Открыть магазин", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=_current_miniapp_url()))]
     ])
 
 
 def _is_admin(message_or_user) -> bool:
     user = getattr(message_or_user, "from_user", message_or_user)
-    return bool(ADMIN_ID and user and user.id == ADMIN_ID)
+    return bool(_current_admin_id() and user and user.id == _current_admin_id())
 
 
 def _admin_menu() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📦 Товары", callback_data="adm:products"), InlineKeyboardButton(text="➕ Добавить товар", callback_data="adm:add")],
         [InlineKeyboardButton(text="📊 Статистика", callback_data="adm:stats"), InlineKeyboardButton(text="🎟 Промокоды", callback_data="adm:promos")],
-        [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm:broadcast"), InlineKeyboardButton(text="Открыть Mini App", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))],
+        [InlineKeyboardButton(text="📢 Рассылка", callback_data="adm:broadcast"), InlineKeyboardButton(text="Открыть Mini App", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=_current_miniapp_url()))],
     ])
 
 
 async def send_message_safe(user_id: int, text: str) -> bool:
-    if _bot is None:
+    if _current_bot() is None:
         return False
     try:
-        await _bot.send_message(user_id, text, entities=_premium_entities(text), disable_web_page_preview=True)
+        await _current_bot().send_message(user_id, text, entities=_premium_entities(text), disable_web_page_preview=True)
         return True
     except TelegramForbiddenError:
         async with SessionLocal() as session:
@@ -105,17 +136,17 @@ async def send_message_safe(user_id: int, text: str) -> bool:
 
 
 async def notify_admin(text: str, order_id: int | None = None) -> bool:
-    if _bot is None or not ADMIN_ID:
-        log.warning("Не могу уведомить админа: ADMIN_ID или бот не настроен")
+    if _current_bot() is None or not _current_admin_id():
+        log.warning("Не могу уведомить админа: _current_admin_id() или бот не настроен")
         return False
     keyboard = None
     if order_id:
         keyboard = InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(text="📦 Начать сборку", callback_data=f"order:approve:{order_id}"),
             InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order_id}"),
-        ], [InlineKeyboardButton(text="Открыть админку", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=MINIAPP_URL))]])
+        ], [InlineKeyboardButton(text="Открыть админку", icon_custom_emoji_id="5193065010795911968", style="success", web_app=WebAppInfo(url=_current_miniapp_url()))]])
     try:
-        await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
+        await _current_bot().send_message(_current_admin_id(), text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось уведомить администратора")
@@ -123,7 +154,7 @@ async def notify_admin(text: str, order_id: int | None = None) -> bool:
 
 
 async def publish_review(text: str, photo_path: str | None = None) -> bool:
-    if _bot is None or not REVIEWS_CHANNEL_ID:
+    if _current_bot() is None or not REVIEWS_CHANNEL_ID:
         return False
     try:
         try:
@@ -131,11 +162,11 @@ async def publish_review(text: str, photo_path: str | None = None) -> bool:
         except ValueError:
             target = REVIEWS_CHANNEL_ID
         if photo_path and Path(photo_path).is_file():
-            await _bot.send_photo(target, FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]))
+            await _current_bot().send_photo(target, FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]))
             if len(text) > 1024:
-                await _bot.send_message(target, text[1024:], entities=_premium_entities(text[1024:]), disable_web_page_preview=True)
+                await _current_bot().send_message(target, text[1024:], entities=_premium_entities(text[1024:]), disable_web_page_preview=True)
         else:
-            await _bot.send_message(target, text, entities=_premium_entities(text), disable_web_page_preview=True)
+            await _current_bot().send_message(target, text, entities=_premium_entities(text), disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось опубликовать отзыв в канал")
@@ -143,7 +174,7 @@ async def publish_review(text: str, photo_path: str | None = None) -> bool:
 
 
 async def send_review_moderation(review_id: int, order_id: int, username: str | None, user_id: int, rating: int, review_text: str, photo_path: str | None = None) -> bool:
-    if _bot is None or not ADMIN_ID:
+    if _current_bot() is None or not _current_admin_id():
         return False
     buyer = f"@{username}" if username and not username.isdigit() else f"ID {user_id}"
     text = (
@@ -158,9 +189,9 @@ async def send_review_moderation(review_id: int, order_id: int, username: str | 
     ]])
     try:
         if photo_path and Path(photo_path).is_file():
-            await _bot.send_photo(ADMIN_ID, FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]), reply_markup=keyboard)
+            await _current_bot().send_photo(_current_admin_id(), FSInputFile(photo_path), caption=text[:1024], caption_entities=_premium_entities(text[:1024]), reply_markup=keyboard)
         else:
-            await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
+            await _current_bot().send_message(_current_admin_id(), text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
         return True
     except Exception:
         log.exception("Не удалось отправить отзыв администратору на модерацию")
@@ -230,7 +261,7 @@ async def _show_products(message: Message):
 
 
 async def _attach_product_photos(product_id: int, file_ids: list[str]) -> list[str]:
-    if not _bot or not file_ids:
+    if not _current_bot() or not file_ids:
         return []
     directory = Path("data/uploads/products")
     directory.mkdir(parents=True, exist_ok=True)
@@ -242,14 +273,14 @@ async def _attach_product_photos(product_id: int, file_ids: list[str]) -> list[s
         current = product.images
         for file_id in file_ids[:max(0, 5 - len(current))]:
             try:
-                info = await _bot.get_file(file_id)
+                info = await _current_bot().get_file(file_id)
                 filename = f"{product_id}_{secrets.token_hex(12)}.webp"
                 target = directory / filename
                 temporary = target.with_suffix(".upload")
                 if not info.file_path:
                     raise RuntimeError("Telegram не вернул путь к файлу фотографии")
                 try:
-                    await _bot.download_file(info.file_path, destination=temporary)
+                    await _current_bot().download_file(info.file_path, destination=temporary)
                     if not temporary.is_file() or temporary.stat().st_size == 0:
                         raise RuntimeError("Скачанный файл фотографии пуст")
                     optimized = await asyncio.to_thread(optimize_product_image, temporary.read_bytes())
@@ -294,8 +325,8 @@ async def _broadcast(text: str):
             failed += 1
         await asyncio.sleep(0.07)
     log.info("Broadcast finished sent=%s failed=%s total=%s", sent, failed, len(ids))
-    if _bot and ADMIN_ID:
-        await _bot.send_message(ADMIN_ID, f"✅ Рассылка завершена. Доставлено: {sent}, не доставлено: {failed}.")
+    if _current_bot() and _current_admin_id():
+        await _current_bot().send_message(_current_admin_id(), f"✅ Рассылка завершена. Доставлено: {sent}, не доставлено: {failed}.")
 
 
 
@@ -313,31 +344,31 @@ def _append_ticket_ids(ticket, field: str, values: list[int]) -> None:
 
 
 async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, initial_text: str) -> dict:
-    if _bot is None:
+    if _current_bot() is None:
         return {}
     result = {}
     prompt = f"💬 Обращение DSS SUPPORT #{ticket_id} создано. Продолжи диалог прямо здесь — отправь следующим сообщением уточнение или вопрос. Администратор ответит в этом чате."
     try:
-        sent_user = await _bot.send_message(user_id, prompt, entities=_premium_entities(prompt), disable_web_page_preview=True)
-        result["user_bot_message_id"] = sent_user.message_id
+        sent_user = await _current_bot().send_message(user_id, prompt, entities=_premium_entities(prompt), disable_web_page_preview=True)
+        result["user_current_bot()_message_id"] = sent_user.message_id
     except Exception:
         log.exception("Не удалось отправить подтверждение DSS SUPPORT пользователю %s", user_id)
-    if ADMIN_ID:
+    if _current_admin_id():
         try:
             text = f"💬 НОВОЕ ОБРАЩЕНИЕ DSS SUPPORT #{ticket_id}\nПользователь: {user_id}\nТема: {subject}\n\n{initial_text[:3700]}"
             keyboard = InlineKeyboardMarkup(inline_keyboard=[[
                 InlineKeyboardButton(text="Ответить", icon_custom_emoji_id="5443038326535759644", callback_data=f"support:reply:{ticket_id}"),
                 InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
             ]])
-            sent_admin = await _bot.send_message(ADMIN_ID, text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
-            result["admin_bot_message_id"] = sent_admin.message_id
+            sent_admin = await _current_bot().send_message(_current_admin_id(), text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
+            result["admin_current_bot()_message_id"] = sent_admin.message_id
         except Exception:
             log.exception("Не удалось уведомить администратора о DSS SUPPORT #%s", ticket_id)
     return result
 
 
 async def close_support_ticket(ticket_id: int) -> dict:
-    if _bot is None:
+    if _current_bot() is None:
         return {"closed": False, "deleted": 0, "failed": 0}
     async with SessionLocal() as session:
         ticket = await session.get(SupportTicket, ticket_id)
@@ -348,15 +379,15 @@ async def close_support_ticket(ticket_id: int) -> dict:
         ticket.status = "closed"
         await session.commit()
         user_id = ticket.user_id
-        user_ids = _ticket_ids(ticket.user_message_ids) + _ticket_ids(ticket.user_bot_message_ids)
-        admin_ids = _ticket_ids(ticket.admin_message_ids) + _ticket_ids(ticket.admin_bot_message_ids)
+        user_ids = _ticket_ids(ticket.user_message_ids) + _ticket_ids(ticket.user_current_bot()_message_ids)
+        admin_ids = _ticket_ids(ticket.admin_message_ids) + _ticket_ids(ticket.admin_current_bot()_message_ids)
     deleted = failed = 0
-    for chat_id, message_ids in ((user_id, user_ids), (ADMIN_ID, admin_ids)):
+    for chat_id, message_ids in ((user_id, user_ids), (_current_admin_id(), admin_ids)):
         if not chat_id:
             continue
         for message_id in dict.fromkeys(message_ids):
             try:
-                await _bot.delete_message(chat_id, message_id)
+                await _current_bot().delete_message(chat_id, message_id)
                 deleted += 1
             except Exception:
                 failed += 1
@@ -366,7 +397,7 @@ async def close_support_ticket(ticket_id: int) -> dict:
 
 
 async def _handle_support_user_message(message: Message):
-    if _bot is None or not ADMIN_ID or not message.from_user:
+    if _current_bot() is None or not _current_admin_id() or not message.from_user:
         return
     text = (message.text or message.caption or "").strip()
     if not text or text.startswith("/"):
@@ -387,11 +418,11 @@ async def _handle_support_user_message(message: Message):
         InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
     ]])
     forwarded_text = f"💬 DSS SUPPORT #{ticket_id} · сообщение пользователя {message.from_user.id}\n\n{text[:3800]}"
-    forwarded = await _bot.send_message(ADMIN_ID, forwarded_text, entities=_premium_entities(forwarded_text), reply_markup=keyboard, disable_web_page_preview=True)
+    forwarded = await _current_bot().send_message(_current_admin_id(), forwarded_text, entities=_premium_entities(forwarded_text), reply_markup=keyboard, disable_web_page_preview=True)
     async with SessionLocal() as session:
         ticket = await session.get(SupportTicket, ticket_id)
         if ticket and ticket.status == "open":
-            _append_ticket_ids(ticket, "admin_bot_message_ids", [forwarded.message_id])
+            _append_ticket_ids(ticket, "admin_current_bot()_message_ids", [forwarded.message_id])
             await session.commit()
 
 
@@ -441,7 +472,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         if not _is_admin(message):
             await answer_with_premium(message, "Эта команда доступна только администратору.")
             return
-        ADMIN_FLOW.pop(message.from_user.id, None)
+        _current_admin_flow().pop(message.from_user.id, None)
         await answer_with_premium(message, "👑 DEAD SMOKE STORE — управление магазином\n\nВыбери нужный раздел:", reply_markup=_admin_menu())
 
     @dp.message(Command("stats"))
@@ -456,7 +487,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         if not _is_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
-        ADMIN_FLOW[message.from_user.id] = {"step": "broadcast"}
+        _current_admin_flow()[message.from_user.id] = {"step": "broadcast"}
         await answer_with_premium(message, "📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
 
     @dp.message(Command("newpromo"))
@@ -526,7 +557,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         except (ValueError, IndexError):
             await answer_with_premium(message, "Укажи корректный Telegram ID.")
             return
-        if uid == ADMIN_ID and action in ("ban", "reset"):
+        if uid == _current_admin_id() and action in ("ban", "reset"):
             await answer_with_premium(message, "Нельзя заблокировать или сбросить самого администратора.")
             return
         async with SessionLocal() as session:
@@ -585,7 +616,7 @@ def _register_handlers(dp: Dispatcher) -> None:
     async def cancel(message: Message):
         if not _is_admin(message):
             return
-        ADMIN_FLOW.pop(message.from_user.id, None)
+        _current_admin_flow().pop(message.from_user.id, None)
         await answer_with_premium(message, "Текущее действие отменено.", reply_markup=_admin_menu())
 
 
@@ -619,7 +650,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if ticket and ticket.status == "open":
-                    _append_ticket_ids(ticket, "admin_bot_message_ids", [sent.message_id])
+                    _append_ticket_ids(ticket, "admin_current_bot()_message_ids", [sent.message_id])
                     await session.commit()
 
     @dp.message(Command("help"))
@@ -640,12 +671,12 @@ def _register_handlers(dp: Dispatcher) -> None:
                 if not ticket or ticket.status == "closed":
                     await callback.answer("Тикет уже закрыт", show_alert=True)
                     return
-            ADMIN_FLOW[callback.from_user.id] = {"step": "support_reply", "ticket_id": ticket_id}
+            _current_admin_flow()[callback.from_user.id] = {"step": "support_reply", "ticket_id": ticket_id}
             await callback.answer(f"Отправь ответ по тикету #{ticket_id} следующим сообщением.")
         elif action == "close":
             result = await close_support_ticket(ticket_id)
-            if ADMIN_FLOW.get(callback.from_user.id, {}).get("ticket_id") == ticket_id:
-                ADMIN_FLOW.pop(callback.from_user.id, None)
+            if _current_admin_flow().get(callback.from_user.id, {}).get("ticket_id") == ticket_id:
+                _current_admin_flow().pop(callback.from_user.id, None)
             await callback.answer(f"Тикет закрыт. Удалено: {result['deleted']}; не удалось удалить: {result['failed']}.", show_alert=True)
 
     @dp.callback_query(F.data.startswith("adm:"))
@@ -664,7 +695,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         elif action == "promos":
             await answer_with_premium(callback.message, "🎟 Команды промокодов:\n/newpromo КОД fixed|percent СУММА owner_id max_uses\n/allpromos — список активных")
         elif action == "broadcast":
-            ADMIN_FLOW[callback.from_user.id] = {"step": "broadcast"}
+            _current_admin_flow()[callback.from_user.id] = {"step": "broadcast"}
             await answer_with_premium(callback.message, "📢 Отправь следующим сообщением текст рассылки.\n/cancel — отмена.")
         elif action == "add":
             async with SessionLocal() as session:
@@ -672,11 +703,11 @@ def _register_handlers(dp: Dispatcher) -> None:
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=c.name, callback_data=f"adm:cat:{c.id}")] for c in cats])
             await answer_with_premium(callback.message, "Выбери категорию нового товара:", reply_markup=kb)
         elif action == "cat":
-            ADMIN_FLOW[callback.from_user.id] = {"step": "brand", "category_id": int(data[2])}
+            _current_admin_flow()[callback.from_user.id] = {"step": "brand", "category_id": int(data[2])}
             await answer_with_premium(callback.message, "Введи бренд товара:")
         elif action == "edit":
             pid = int(data[2])
-            ADMIN_FLOW[callback.from_user.id] = {"step": "edit_product", "product_id": pid}
+            _current_admin_flow()[callback.from_user.id] = {"step": "edit_product", "product_id": pid}
             await answer_with_premium(callback.message, f"Введи данные товара #{pid} одной строкой:\nБренд | вариант/вкус | цена продажи | количество | закупка за 1 шт.\n\nПример: Brand | Mint | 500 | 12 | 250\nЧтобы не менять закупочную цену, используй старый формат из 4 полей.")
         elif action == "delete":
             pid = int(data[2])
@@ -719,7 +750,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     await answer_with_premium(callback.message, "⚠️ Сначала заверши или отклони все незавершённые заказы, затем повтори сброс статистики.")
                     await callback.answer()
                     return
-                users = (await session.execute(select(User).where(User.id != ADMIN_ID))).scalars().all()
+                users = (await session.execute(select(User).where(User.id != _current_admin_id()))).scalars().all()
                 completed_buyer_ids = set((await session.execute(
                     select(Order.user_id).where(Order.status == "completed").distinct()
                 )).scalars().all())
@@ -730,7 +761,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     # Keep the historical first-purchase guard because order history remains.
                     u.first_purchase_done = u.id in completed_buyer_ids
                 await session.execute(delete(CartPromo))
-                await session.execute(delete(Promocode).where(Promocode.owner_id != ADMIN_ID))
+                await session.execute(delete(Promocode).where(Promocode.owner_id != _current_admin_id()))
                 await session.commit()
             await answer_with_premium(callback.message, "♻️ Статистика всех пользователей сброшена. Аккаунты и история заказов сохранены.")
         await callback.answer()
@@ -830,7 +861,10 @@ def _register_handlers(dp: Dispatcher) -> None:
             _, decision, order_id_s = callback.data.split(":")
             order_id = int(order_id_s)
             from api import _process_order
-            result = await _process_order(order_id, decision == "approve")
+            result = await _process_order(
+                order_id, decision == "approve",
+                mirror_id=_current_mirror_id(), owner_id=_current_admin_id(),
+            )
             await callback.message.edit_reply_markup(reply_markup=None)
             await callback.answer("Заказ принят" if decision == "approve" else "Заказ отклонён")
             await answer_with_premium(callback.message, f"{'✅ Заказ' if decision == 'approve' else '❌ Заказ'} №{order_id} обработан.")
@@ -845,7 +879,7 @@ def _register_handlers(dp: Dispatcher) -> None:
         if not _is_admin(message):
             await _handle_support_user_message(message)
             return
-        flow = ADMIN_FLOW.get(message.from_user.id)
+        flow = _current_admin_flow().get(message.from_user.id)
         if not flow:
             return
         text = (message.text or "").strip()
@@ -858,7 +892,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if not ticket or ticket.status == "closed":
-                    ADMIN_FLOW.pop(message.from_user.id, None)
+                    _current_admin_flow().pop(message.from_user.id, None)
                     await answer_with_premium(message, "Тикет уже закрыт.")
                     return
                 user_id = ticket.user_id
@@ -866,7 +900,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                 await session.commit()
             reply_text = f"💬 DSS SUPPORT · #{ticket_id}\n\n{text}"
             try:
-                sent = await _bot.send_message(user_id, reply_text[:4096], entities=_premium_entities(reply_text[:4096]), disable_web_page_preview=True)
+                sent = await _current_bot().send_message(user_id, reply_text[:4096], entities=_premium_entities(reply_text[:4096]), disable_web_page_preview=True)
             except Exception:
                 log.exception("Не удалось отправить ответ по DSS SUPPORT #%s пользователю %s", ticket_id, user_id)
                 await answer_with_premium(message, "Не удалось доставить ответ пользователю. Проверь, не заблокировал ли он бота.")
@@ -874,7 +908,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if ticket:
-                    _append_ticket_ids(ticket, "user_bot_message_ids", [sent.message_id])
+                    _append_ticket_ids(ticket, "user_current_bot()_message_ids", [sent.message_id])
                     session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=True, text=text))
                     await session.commit()
             return
@@ -882,7 +916,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             if not text:
                 await answer_with_premium(message, "Нужен текст. Попробуй ещё раз или /cancel.")
                 return
-            ADMIN_FLOW.pop(message.from_user.id, None)
+            _current_admin_flow().pop(message.from_user.id, None)
             await answer_with_premium(message, "⏳ Рассылка запущена. По завершении пришлю отчёт.")
             asyncio.create_task(_broadcast(text))
         elif step == "brand":
@@ -936,7 +970,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                 await answer_with_premium(message, f"Фото принято: {len(flow['photo_file_ids'])}/5. Отправь ещё или напиши «Готово».")
                 return
             if text.lower() in ("готово", "готов", "done", "/done"):
-                ADMIN_FLOW.pop(message.from_user.id, None)
+                _current_admin_flow().pop(message.from_user.id, None)
                 if flow.get("product_id"):
                     saved = await _attach_product_photos(flow["product_id"], flow.get("photo_file_ids", []))
                     await answer_with_premium(message, f"✅ Фотографии добавлены: {len(saved)}.", reply_markup=_admin_menu())
@@ -985,7 +1019,42 @@ def _register_handlers(dp: Dispatcher) -> None:
                         flow["photo_file_ids"] = []
                         await answer_with_premium(message, f"✅ Данные товара #{p.id} обновлены. Теперь отправь дополнительные фото (до 5 всего) или напиши «Готово».")
                         return
-            ADMIN_FLOW.pop(message.from_user.id, None)
+            _current_admin_flow().pop(message.from_user.id, None)
+
+
+
+
+def build_mirror_dispatcher() -> Dispatcher:
+    dispatcher = Dispatcher()
+    _register_handlers(dispatcher)
+    return dispatcher
+
+
+async def feed_mirror_update(
+    dispatcher: Dispatcher,
+    client: Bot,
+    payload: dict,
+    owner_id: int,
+    miniapp_url: str,
+    flow: dict[int, dict],
+    mirror_id: int,
+) -> None:
+    tokens = (
+        _ACTIVE_BOT.set(client),
+        _ACTIVE_ADMIN_ID.set(owner_id),
+        _ACTIVE_ADMIN_FLOW.set(flow),
+        _ACTIVE_MINIAPP_URL.set(miniapp_url),
+        _ACTIVE_MIRROR_ID.set(mirror_id),
+    )
+    try:
+        update = Update.model_validate(payload)
+        await dispatcher.feed_update(client, update)
+    finally:
+        _ACTIVE_MIRROR_ID.reset(tokens[4])
+        _ACTIVE_MINIAPP_URL.reset(tokens[3])
+        _ACTIVE_ADMIN_FLOW.reset(tokens[2])
+        _ACTIVE_ADMIN_ID.reset(tokens[1])
+        _ACTIVE_BOT.reset(tokens[0])
 
 
 async def start_bot() -> None:
