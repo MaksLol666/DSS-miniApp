@@ -104,6 +104,62 @@ def _shop_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+
+def _is_global_admin(message_or_user) -> bool:
+    return _current_mirror_id() is None and _is_admin(message_or_user)
+
+
+def _mirror_order_keyboard(order: Order) -> InlineKeyboardMarkup:
+    actions = []
+    if order.status == "accepted":
+        actions.append(InlineKeyboardButton(text="📦 Начать сборку", callback_data=f"order:approve:{order.id}"))
+    elif order.status == "assembling":
+        actions.append(InlineKeyboardButton(text="✅ Собрано", callback_data=f"order:assembled:{order.id}"))
+    elif order.status == "assembled":
+        if order.delivery_type == "cdek":
+            actions.append(InlineKeyboardButton(text="🚚 Передано в доставку", callback_data=f"order:in_transit:{order.id}"))
+        else:
+            actions.append(InlineKeyboardButton(text="✅ Завершить заказ", callback_data=f"order:complete:{order.id}"))
+    elif order.status == "in_transit":
+        actions.append(InlineKeyboardButton(text="✅ Завершить заказ", callback_data=f"order:complete:{order.id}"))
+    if order.status not in ("completed", "rejected"):
+        actions.append(InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order.id}"))
+    return InlineKeyboardMarkup(inline_keyboard=[actions]) if actions else InlineKeyboardMarkup(inline_keyboard=[])
+
+
+async def _show_mirror_orders(message: Message) -> None:
+    mirror_id = _current_mirror_id()
+    if mirror_id is None:
+        return
+    active = ("accepted", "assembling", "assembled", "in_transit")
+    async with SessionLocal() as session:
+        orders = (await session.execute(
+            select(Order).where(Order.mirror_id == mirror_id, Order.status.in_(active))
+            .order_by(Order.created_at.desc(), Order.id.desc()).limit(30)
+        )).scalars().all()
+        details = []
+        for order in orders:
+            rows = (await session.execute(
+                select(OrderItem, Product).join(Product, Product.id == OrderItem.product_id)
+                .where(OrderItem.order_id == order.id).order_by(OrderItem.id)
+            )).all()
+            details.append((order, rows))
+    if not details:
+        await answer_with_premium(message, "📦 В этом зеркале пока нет заказов, ожидающих обработки.")
+        return
+    for order, rows in details:
+        item_lines = [f"• {(item.brand_snapshot or product.brand)} — {(item.flavor_snapshot or product.flavor)} × {int(item.quantity or 1)}" for item, product in rows]
+        delivery = "Самовывоз" if order.delivery_type == "pickup" else f"СДЭК · {order.delivery_name or ''} · {order.delivery_phone or ''} · {order.delivery_address or ''}"
+        text = (
+            f"📦 ЗАКАЗ DSS-{order.id:06d}\n"
+            f"Статус: {order.status}\n"
+            f"Покупатель: ID {order.user_id}\n"
+            f"Сумма: {float(order.total):.0f} ₽\n"
+            f"Получение: {delivery}\n\n" + "\n".join(item_lines)
+        )
+        await answer_with_premium(message, text, reply_markup=_mirror_order_keyboard(order))
+
+
 def _is_admin(message_or_user) -> bool:
     user = getattr(message_or_user, "from_user", message_or_user)
     return bool(_current_admin_id() and user and user.id == _current_admin_id())
@@ -473,6 +529,9 @@ def _register_handlers(dp: Dispatcher) -> None:
             await answer_with_premium(message, "Эта команда доступна только администратору.")
             return
         _current_admin_flow().pop(message.from_user.id, None)
+        if _current_mirror_id() is not None:
+            await _show_mirror_orders(message)
+            return
         await answer_with_premium(message, "👑 DEAD SMOKE STORE — управление магазином\n\nВыбери нужный раздел:", reply_markup=_admin_menu())
 
     @dp.message(Command("stats"))
@@ -480,11 +539,20 @@ def _register_handlers(dp: Dispatcher) -> None:
         if not _is_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
+        if _current_mirror_id() is not None:
+            async with SessionLocal() as session:
+                mid = _current_mirror_id()
+                total = int((await session.execute(select(func.count(Order.id)).where(Order.mirror_id == mid))).scalar() or 0)
+                completed = int((await session.execute(select(func.count(Order.id)).where(Order.mirror_id == mid, Order.status == "completed"))).scalar() or 0)
+                revenue = float((await session.execute(select(func.coalesce(func.sum(Order.total), 0)).where(Order.mirror_id == mid, Order.status == "completed"))).scalar() or 0)
+                customers = int((await session.execute(select(func.count(func.distinct(Order.user_id))).where(Order.mirror_id == mid))).scalar() or 0)
+            await answer_with_premium(message, f"📊 СТАТИСТИКА ЗЕРКАЛА\nВсего заказов: {total}\nЗавершено: {completed}\nПокупателей: {customers}\nОборот завершённых заказов: {revenue:.0f} ₽")
+            return
         await answer_with_premium(message, await _stats_text(), reply_markup=_admin_menu())
 
     @dp.message(Command("broadcast"))
     async def broadcast_start(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         _current_admin_flow()[message.from_user.id] = {"step": "broadcast"}
@@ -492,7 +560,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("newpromo"))
     async def newpromo(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         args = (message.text or "").split()
@@ -526,7 +594,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("allpromos"))
     async def allpromos(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         async with SessionLocal() as session:
@@ -542,7 +610,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("user"))
     async def user_command(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         args = (message.text or "").split()
@@ -603,7 +671,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("wipeusers"))
     async def wipeusers(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         kb = InlineKeyboardMarkup(inline_keyboard=[[
@@ -622,7 +690,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.message(Command("support"))
     async def support_command(message: Message):
-        if not _is_admin(message):
+        if not _is_global_admin(message):
             await answer_with_premium(message, "Команда доступна только администратору.")
             return
         async with SessionLocal() as session:
@@ -660,7 +728,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.callback_query(F.data.startswith("support:"))
     async def support_callbacks(callback: CallbackQuery):
-        if not _is_admin(callback):
+        if not _is_global_admin(callback):
             await callback.answer("Нет доступа", show_alert=True)
             return
         _, action, ticket_raw = callback.data.split(":")
@@ -681,7 +749,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.callback_query(F.data.startswith("adm:"))
     async def admin_callbacks(callback: CallbackQuery):
-        if not _is_admin(callback):
+        if not _is_global_admin(callback):
             await callback.answer("Нет доступа", show_alert=True)
             return
         data = callback.data.split(":")
@@ -768,7 +836,7 @@ def _register_handlers(dp: Dispatcher) -> None:
 
     @dp.callback_query(F.data.startswith("review:"))
     async def review_callbacks(callback: CallbackQuery):
-        if not _is_admin(callback):
+        if not _is_global_admin(callback):
             await callback.answer("Нет доступа", show_alert=True)
             return
         try:
@@ -860,9 +928,11 @@ def _register_handlers(dp: Dispatcher) -> None:
         try:
             _, decision, order_id_s = callback.data.split(":")
             order_id = int(order_id_s)
+            if decision not in {"approve", "reject", "assembled", "in_transit", "complete"}:
+                raise ValueError("Неизвестное действие с заказом.")
             from api import _process_order
             result = await _process_order(
-                order_id, decision == "approve",
+                order_id, decision,
                 mirror_id=_current_mirror_id(), owner_id=_current_admin_id(),
             )
             await callback.message.edit_reply_markup(reply_markup=None)
