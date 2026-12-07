@@ -1032,7 +1032,7 @@ def _register_handlers(dp: Dispatcher) -> None:
                     "complete": "completed",
                 }[decision]
                 result = await _set_order_status(
-                    order_id, target_status, actor_id=_current_admin_id(),
+                    order_id, target_status, actor_id=ADMIN_ID,
                     enforce_mirror_scope=False,
                 )
             else:
