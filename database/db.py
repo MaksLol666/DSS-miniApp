@@ -44,6 +44,10 @@ async def init_db() -> None:
                     "user_bot_message_ids": "TEXT NOT NULL DEFAULT '[]'",
                     "admin_bot_message_ids": "TEXT NOT NULL DEFAULT '[]'",
                 },
+                "orders": {"mirror_id": "INTEGER"},
+                "cart_items": {"mirror_id": "INTEGER"},
+                "cart_promos": {"mirror_id": "INTEGER"},
+                "club_transactions": {"mirror_id": "INTEGER"},
             }
             for table, columns_to_add in migrations.items():
                 result = await connection.exec_driver_sql(f"PRAGMA table_info({table})")
@@ -125,6 +129,10 @@ async def init_db() -> None:
                 "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS starts_at TIMESTAMP",
                 "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP",
                 "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'pending'",
+                "ALTER TABLE orders ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
+                "ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
+                "ALTER TABLE cart_promos ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
+                "ALTER TABLE club_transactions ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
             ]
             for statement in postgres_migrations:
                 await connection.exec_driver_sql(statement)
@@ -163,3 +171,13 @@ async def init_db() -> None:
         await connection.exec_driver_sql(
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_cart_items_user_product ON cart_items(user_id, product_id)"
         )
+        await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_orders_mirror_id ON orders(mirror_id)")
+        await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_cart_items_mirror_id ON cart_items(mirror_id)")
+        await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_cart_promos_mirror_id ON cart_promos(mirror_id)")
+        await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_club_transactions_mirror_id ON club_transactions(mirror_id)")
+        await connection.execute(text(
+            "INSERT INTO mirror_settings (key, value) VALUES "
+            "('enabled', '1'), ('min_rank', 'PREMIUM'), "
+            "('creation_reward', '1000'), ('order_reward', '50') "
+            "ON CONFLICT(key) DO NOTHING"
+        ))

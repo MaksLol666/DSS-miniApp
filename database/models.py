@@ -69,6 +69,7 @@ class CartItem(Base):
     __table_args__ = (UniqueConstraint("user_id", "product_id", name="uq_cart_items_user_product"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
     product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
     reserved: Mapped[bool] = mapped_column(Boolean, default=False)
     quantity: Mapped[int] = mapped_column(Integer, default=1)
@@ -78,6 +79,7 @@ class Order(Base):
     __tablename__ = "orders"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
     total: Mapped[float] = mapped_column(Float)
     status: Mapped[str] = mapped_column(String(24), default="accepted")
     promo_codes: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -134,6 +136,7 @@ class CartPromo(Base):
     __table_args__ = (UniqueConstraint("user_id", "code", name="uq_cart_promos_user_code"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
     code: Mapped[str] = mapped_column(ForeignKey("promocodes.code"))
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
@@ -162,6 +165,7 @@ class ClubTransaction(Base):
     __tablename__ = "club_transactions"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
     event_key: Mapped[str] = mapped_column(String(128), unique=True)
     kind: Mapped[str] = mapped_column(String(16))
     amount: Mapped[int] = mapped_column(Integer)
@@ -352,4 +356,44 @@ class ClubCosmeticLoadout(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
     kind: Mapped[str] = mapped_column(String(16))
     cosmetic_key: Mapped[str] = mapped_column(String(48), ForeignKey("club_cosmetics.key"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+class Mirror(Base):
+    __tablename__ = "mirrors"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_bot_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
+    username: Mapped[str] = mapped_column(String(64), index=True)
+    first_name: Mapped[str] = mapped_column(String(128), default="")
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    webhook_secret_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
+
+
+class MirrorOwner(Base):
+    __tablename__ = "mirror_owners"
+    __table_args__ = (UniqueConstraint("mirror_id", "user_id", name="uq_mirror_owner"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    mirror_id: Mapped[int] = mapped_column(ForeignKey("mirrors.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("users.id"), index=True)
+    role: Mapped[str] = mapped_column(String(16), default="owner")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class MirrorEvent(Base):
+    __tablename__ = "mirror_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(48), index=True)
+    details: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+
+
+class MirrorSetting(Base):
+    __tablename__ = "mirror_settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())

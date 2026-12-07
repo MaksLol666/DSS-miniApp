@@ -25,3 +25,7 @@ MAX_PROMOS_PER_ORDER = 2
 DELIVERY_PRICE = 500
 REVIEWS_CHANNEL_ID = os.getenv("REVIEWS_CHANNEL_ID", "-1004357829679").strip()
 REVIEWS_CHANNEL_USERNAME = os.getenv("REVIEWS_CHANNEL_USERNAME", "@OTZOV_DSS").strip()
+
+# DSS MIRRORS: token encryption key (Fernet) and public webhook origin.
+MIRROR_ENCRYPTION_KEY = os.getenv("MIRROR_ENCRYPTION_KEY", "").strip()
+MIRROR_WEBHOOK_BASE_URL = os.getenv("MIRROR_WEBHOOK_BASE_URL", MINIAPP_URL).strip().rstrip("/")
