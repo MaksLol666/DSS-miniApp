@@ -331,11 +331,18 @@ async def _migrate_legacy_columns() -> None:
             except Exception as exc:
                 if "duplicate column name" not in str(exc).lower():
                     raise
-        # A user may own at most one DSS mirror, including disabled or banned mirrors.
-        await connection.execute(text(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_mirror_owner_one_per_user "
-            "ON mirror_owners (user_id)"
+        # Enforce one mirror per user without breaking startup if older data
+        # already contains multiple owner links for the same account.
+        duplicate_owner = await connection.execute(text(
+            "SELECT user_id FROM mirror_owners GROUP BY user_id HAVING COUNT(*) > 1 LIMIT 1"
         ))
+        if duplicate_owner.first() is None:
+            await connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_mirror_owner_one_per_user "
+                "ON mirror_owners (user_id)"
+            ))
+        else:
+            log.warning("Legacy DSS MIRRORS data contains users with multiple mirrors; API-level limit remains active.")
 
 
 async def _monthly_coupon_scheduler():
@@ -604,6 +611,14 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
     if not token:
         raise HTTPException(400, "Введи токен Telegram-бота.")
     async with SessionLocal() as session:
+        existing_owner_mirror = await session.scalar(
+            select(Mirror.id)
+            .join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
+            .where(MirrorOwner.user_id == user["id"])
+            .limit(1)
+        )
+        if existing_owner_mirror:
+            raise HTTPException(409, "Ты уже создал зеркало. На одного пользователя разрешено только одно.")
         settings = await _mirror_settings(session)
         if settings["enabled"] != "1":
             raise HTTPException(403, "Создание зеркал временно отключено администратором.")
