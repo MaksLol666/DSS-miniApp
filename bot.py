@@ -122,7 +122,7 @@ def _mirror_order_keyboard(order: Order) -> InlineKeyboardMarkup:
             actions.append(InlineKeyboardButton(text="✅ Завершить заказ", callback_data=f"order:complete:{order.id}"))
     elif order.status == "in_transit":
         actions.append(InlineKeyboardButton(text="✅ Завершить заказ", callback_data=f"order:complete:{order.id}"))
-    if order.status not in ("completed", "rejected"):
+    if order.status in ("accepted", "assembling", "assembled"):
         actions.append(InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order.id}"))
     return InlineKeyboardMarkup(inline_keyboard=[actions]) if actions else InlineKeyboardMarkup(inline_keyboard=[])
 

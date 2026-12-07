@@ -24,7 +24,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q api.py bot.py main.py config.py database mirrors
       - run: node --check static/app.js
-      - run: python -c "import api; from config import DB_URL; paths={getattr(r, 'path', None) for r in api.app.routes}; assert DB_URL.startswith('sqlite+'); assert {'/api/health', '/', '/api/mirrors', '/api/admin/mirrors/settings', '/api/admin/mirrors'} <= paths; print('SQLite-only API and DSS MIRRORS route checks passed')"
+      - run: python -c "import api, mirrors.runtime; from bot import build_mirror_dispatcher; from config import DB_URL; paths={getattr(r, 'path', None) for r in api.app.routes}; assert DB_URL.startswith('sqlite+'); assert {'/api/health', '/', '/api/mirrors', '/api/admin/mirrors/settings', '/api/admin/mirrors', '/api/telegram/webhook/{mirror_id}'} <= paths; assert build_mirror_dispatcher() is not None; print('SQLite-only DSS MIRRORS API and webhook runtime checks passed')"
       - name: Test DSS promo and club discount calculations
         run: |
           python - <<'PY'
@@ -131,6 +131,10 @@ jobs:
                       assert rows == [(123, 7, 5)], rows
                       indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_items)")).fetchall()
                       assert any(row[1] == "uq_cart_items_user_mirror_product" for row in indexes), indexes
+                      promo_indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_promos)")).fetchall()
+                      assert any(row[1] == "uq_cart_promos_user_mirror_code" for row in promo_indexes), promo_indexes
+                      redemption_indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_club_redemptions)")).fetchall()
+                      assert any(row[1] == "uq_cart_club_redemption_user_mirror" for row in redemption_indexes), redemption_indexes
                       settings = dict((await connection.execute(text(
                           "SELECT key, value FROM mirror_settings"
                       ))).all())

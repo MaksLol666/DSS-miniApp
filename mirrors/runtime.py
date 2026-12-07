@@ -54,7 +54,7 @@ async def get_mirror_runtime(mirror_id: int) -> MirrorRuntime:
             return cached
         token, owner_id = await _load_runtime_data(mirror_id)
         client = Bot(token=token)
-        miniapp_url = f"{MINIAPP_URL}/m/{mirror_id}"
+        miniapp_url = f"{MINIAPP_URL.rstrip(chr(47))}/m/{mirror_id}"
         runtime = MirrorRuntime(
             bot=client,
             dispatcher=build_mirror_dispatcher(),
