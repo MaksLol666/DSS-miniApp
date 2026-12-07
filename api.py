@@ -27,8 +27,10 @@ from config import (
     REFERRAL_BONUS_PERCENT, REFERRAL_MILESTONE, REFERRAL_MILESTONE_DISCOUNT,
 )
 from database.db import SessionLocal, engine, init_db
-from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon, SupportTicket, SupportMessage, DssIdentity
+from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon, SupportTicket, SupportMessage, DssIdentity, Mirror, MirrorOwner, MirrorEvent, MirrorSetting
 from image_utils import optimize_product_image
+from mirrors.security import encrypt_bot_token
+from mirrors.service import inspect_bot_token
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("dss.api")
@@ -146,6 +148,206 @@ async def admin_user(user: dict = Depends(current_user)) -> dict:
     if not ADMIN_ID or user["id"] != ADMIN_ID:
         raise HTTPException(403, "Доступ только для администратора.")
     return user
+
+class MirrorCreateInput(BaseModel):
+    token: str = Field(min_length=30, max_length=256)
+
+
+class MirrorSettingsInput(BaseModel):
+    enabled: bool
+    min_rank: str = Field(min_length=3, max_length=16)
+    creation_reward: int = Field(ge=0, le=100000000)
+    order_reward: int = Field(ge=0, le=100000000)
+
+
+class MirrorStatusInput(BaseModel):
+    status: str
+
+
+async def _mirror_settings(session) -> dict:
+    defaults = {
+        "enabled": "1",
+        "min_rank": "PREMIUM",
+        "creation_reward": "1000",
+        "order_reward": "50",
+    }
+    result = {}
+    for key, default in defaults.items():
+        row = await session.get(MirrorSetting, key)
+        result[key] = row.value if row else default
+    return result
+
+
+async def _write_mirror_event(session, mirror_id: int | None, actor_id: int | None, event_type: str, details: dict | None = None):
+    session.add(MirrorEvent(
+        mirror_id=mirror_id,
+        actor_id=actor_id,
+        event_type=event_type,
+        details=json.dumps(details or {}, ensure_ascii=False),
+    ))
+
+
+@app.get("/api/mirrors")
+async def mirrors_list(user: dict = Depends(current_user)):
+    async with SessionLocal() as session:
+        settings = await _mirror_settings(session)
+        rank = await _club_current_level_code(session, user["id"])
+        order = await _club_level_order(session)
+        minimum = str(settings["min_rank"]).upper()
+        eligible = order.get(rank, -1) >= order.get(minimum, 999)
+        rows = (await session.execute(
+            select(Mirror, MirrorOwner)
+            .join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
+            .where(MirrorOwner.user_id == user["id"])
+            .order_by(Mirror.created_at.desc(), Mirror.id.desc())
+        )).all()
+        return {
+            "enabled": settings["enabled"] == "1",
+            "minimum_rank": minimum,
+            "user_rank": rank,
+            "eligible": eligible,
+            "creation_reward": int(settings["creation_reward"]),
+            "order_reward": int(settings["order_reward"]),
+            "mirrors": [{
+                "id": mirror.id,
+                "username": mirror.username,
+                "first_name": mirror.first_name,
+                "status": mirror.status,
+                "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
+                "last_error": mirror.last_error if user["id"] == ADMIN_ID else None,
+            } for mirror, _owner in rows],
+        }
+
+
+@app.post("/api/mirrors")
+async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_user)):
+    token = data.token.strip()
+    if not token:
+        raise HTTPException(400, "Введи токен Telegram-бота.")
+    async with SessionLocal() as session:
+        settings = await _mirror_settings(session)
+        if settings["enabled"] != "1":
+            raise HTTPException(403, "Создание зеркал временно отключено администратором.")
+        rank = await _club_current_level_code(session, user["id"])
+        order = await _club_level_order(session)
+        minimum = str(settings["min_rank"]).upper()
+        if minimum not in order or order.get(rank, -1) < order[minimum]:
+            raise HTTPException(403, f"Для создания зеркала нужен ранг {minimum} или выше.")
+    try:
+        bot_info = await inspect_bot_token(token)
+    except Exception:
+        log.warning("Mirror token validation failed for user_id=%s", user["id"])
+        raise HTTPException(400, "Telegram не подтвердил токен. Проверь его в BotFather.")
+    async with SessionLocal() as session:
+        duplicate = await session.scalar(select(Mirror.id).where(Mirror.telegram_bot_id == bot_info["bot_id"]).limit(1))
+        if duplicate:
+            raise HTTPException(409, "Этот Telegram-бот уже подключён к DSS MIRRORS.")
+        try:
+            encrypted = encrypt_bot_token(token)
+        except RuntimeError:
+            raise HTTPException(503, "На сервере не настроен ключ шифрования DSS MIRRORS.")
+        record = await session.get(User, user["id"])
+        if record is None:
+            record = User(id=user["id"], username=user.get("username") or user.get("first_name") or "Пользователь")
+            session.add(record)
+            await session.flush()
+        mirror = Mirror(
+            telegram_bot_id=bot_info["bot_id"],
+            username=bot_info["username"],
+            first_name=bot_info["first_name"],
+            token_encrypted=encrypted,
+            status="pending",
+        )
+        session.add(mirror)
+        await session.flush()
+        session.add(MirrorOwner(mirror_id=mirror.id, user_id=user["id"], role="owner"))
+        await _write_mirror_event(session, mirror.id, user["id"], "created_pending", {
+            "username": bot_info["username"],
+            "telegram_bot_id": bot_info["bot_id"],
+        })
+        await session.commit()
+        return {
+            "id": mirror.id,
+            "username": mirror.username,
+            "first_name": mirror.first_name,
+            "status": mirror.status,
+            "message": "Бот проверен и сохранён. Ожидается настройка webhook и активация.",
+        }
+
+
+@app.get("/api/admin/mirrors/settings")
+async def admin_mirror_settings(user: dict = Depends(admin_user)):
+    async with SessionLocal() as session:
+        settings = await _mirror_settings(session)
+        return {
+            "enabled": settings["enabled"] == "1",
+            "min_rank": settings["min_rank"],
+            "creation_reward": int(settings["creation_reward"]),
+            "order_reward": int(settings["order_reward"]),
+            "available_ranks": [str(item["code"]) for item in (await _club_config(session)).get("levels", CLUB_LEVELS)],
+        }
+
+
+@app.put("/api/admin/mirrors/settings")
+async def admin_mirror_settings_update(data: MirrorSettingsInput, user: dict = Depends(admin_user)):
+    async with SessionLocal() as session:
+        ranks = {str(item.get("code", "")).upper() for item in (await _club_config(session)).get("levels", CLUB_LEVELS)}
+        minimum = data.min_rank.upper()
+        if minimum not in ranks:
+            raise HTTPException(400, "Указан неизвестный ранг DSS CLUB.")
+        values = {
+            "enabled": "1" if data.enabled else "0",
+            "min_rank": minimum,
+            "creation_reward": str(data.creation_reward),
+            "order_reward": str(data.order_reward),
+        }
+        for key, value in values.items():
+            row = await session.get(MirrorSetting, key)
+            if row is None:
+                session.add(MirrorSetting(key=key, value=value))
+            else:
+                row.value = value
+        await _write_mirror_event(session, None, user["id"], "settings_updated", values)
+        await session.commit()
+    return {"ok": True, **data.model_dump()}
+
+
+@app.get("/api/admin/mirrors")
+async def admin_mirrors_list(user: dict = Depends(admin_user)):
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(Mirror, MirrorOwner.user_id)
+            .join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
+            .order_by(Mirror.created_at.desc(), Mirror.id.desc())
+        )).all()
+        return {"mirrors": [{
+            "id": mirror.id,
+            "telegram_bot_id": mirror.telegram_bot_id,
+            "username": mirror.username,
+            "first_name": mirror.first_name,
+            "owner_id": owner_id,
+            "status": mirror.status,
+            "last_error": mirror.last_error,
+            "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
+        } for mirror, owner_id in rows]}
+
+
+@app.post("/api/admin/mirrors/{mirror_id}/status")
+async def admin_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dict = Depends(admin_user)):
+    status = data.status.strip().lower()
+    if status not in {"disabled", "banned"}:
+        raise HTTPException(400, "Администратор может вручную отключить или заблокировать зеркало.")
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
+        if mirror is None:
+            raise HTTPException(404, "Зеркало не найдено.")
+        mirror.status = status
+        mirror.last_error = None
+        await _write_mirror_event(session, mirror.id, user["id"], "status_changed", {"status": status})
+        await session.commit()
+        return {"ok": True, "id": mirror.id, "status": mirror.status}
+
+
 
 
 class ProductInput(BaseModel):
