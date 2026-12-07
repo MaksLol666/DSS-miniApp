@@ -96,26 +96,13 @@ async def send_mirror_message(mirror_id: int, user_id: int, message: str) -> boo
 
 async def send_mirror_admin(mirror_id: int, message: str, order_id: int | None = None) -> bool:
     runtime = await get_mirror_runtime(mirror_id)
-    keyboard = None
-    if order_id:
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [
-                InlineKeyboardButton(text="📦 Начать сборку", callback_data=f"order:approve:{order_id}"),
-                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"order:reject:{order_id}"),
-            ],
-            [InlineKeyboardButton(
-                text="Открыть магазин",
-                icon_custom_emoji_id="5193065010795911968",
-                style="success",
-                web_app=WebAppInfo(url=runtime.miniapp_url),
-            )],
-        ])
+    # Mirror owner notifications are informational only; order processing is
+    # reserved for the primary DSS administrator.
     try:
         await runtime.bot.send_message(
             runtime.owner_id,
             message,
             entities=_premium_entities(message),
-            reply_markup=keyboard,
             disable_web_page_preview=True,
         )
         return True
