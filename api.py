@@ -480,7 +480,10 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
         log.warning("Mirror token validation failed for user_id=%s", user["id"])
         raise HTTPException(400, "Telegram не подтвердил токен. Проверь его в BotFather.")
     async with SessionLocal() as session:
-        duplicate = await session.scalar(select(Mirror.id).where(Mirror.telegram_bot_id == bot_info["bot_id"]).limit(1))
+        duplicate = await session.scalar(select(Mirror.id).where(
+            (Mirror.telegram_bot_id == bot_info["bot_id"]) |
+            (func.lower(Mirror.username) == bot_info["username"].lower())
+        ).limit(1))
         if duplicate:
             raise HTTPException(409, "Этот Telegram-бот уже подключён к DSS MIRRORS.")
         try:
@@ -499,8 +502,12 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
             token_encrypted=encrypted,
             status="pending",
         )
-        session.add(mirror)
-        await session.flush()
+        try:
+            async with session.begin_nested():
+                session.add(mirror)
+                await session.flush()
+        except IntegrityError:
+            raise HTTPException(409, "Этот Telegram-бот уже подключён к DSS MIRRORS.")
         session.add(MirrorOwner(mirror_id=mirror.id, user_id=user["id"], role="owner"))
         await _write_mirror_event(session, mirror.id, user["id"], "created_pending", {
             "username": bot_info["username"],
