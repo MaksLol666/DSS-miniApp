@@ -1606,6 +1606,12 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
             await send_mirror_admin(user["mirror_id"], notice, order.id)
         except Exception:
             log.warning("Could not notify mirror owner mirror_id=%s order_id=%s", user["mirror_id"], order.id)
+        # The primary DSS admin must be able to process every mirror order centrally.
+        central_notice = notice.replace(
+            "Открой /admin в боте, чтобы обработать заказ.",
+            "Открой /orders в основном DSS-боте, чтобы обработать все заказы.",
+        )
+        await bot.notify_admin(central_notice, order.id)
     else:
         await bot.notify_admin(notice, order.id)
     return {"id": order.id, "order_number": f"DSS-{order.id:06d}", "total": float(order.total), "status": order.status, "delivery_type": order.delivery_type,
