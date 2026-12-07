@@ -129,3 +129,8 @@ async def shutdown_mirror_runtime(mirror_id: int) -> None:
         runtime = _runtimes.pop(mirror_id, None)
     if runtime is not None:
         await runtime.bot.session.close()
+
+
+async def shutdown_all_mirror_runtimes() -> None:
+    for mirror_id in list(_runtimes):
+        await shutdown_mirror_runtime(mirror_id)

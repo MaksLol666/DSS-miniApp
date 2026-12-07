@@ -384,6 +384,11 @@ async def lifespan(app: FastAPI):
             await task
         except asyncio.CancelledError:
             pass
+    try:
+        from mirrors.runtime import shutdown_all_mirror_runtimes
+        await shutdown_all_mirror_runtimes()
+    except Exception:
+        log.warning("Could not close every DSS MIRRORS runtime during shutdown")
     await engine.dispose()
 
 
