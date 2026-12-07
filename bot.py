@@ -177,7 +177,9 @@ async def _show_all_orders(message: Message) -> None:
             f"Сумма: {float(order.total):.0f} ₽\n"
             f"Получение: {delivery}\n\n" + "\n".join(item_lines)
         )
-        await answer_with_premium(message, text, reply_markup=_mirror_order_keyboard(order))
+        # Mirror owners may inspect their orders, but only the primary DSS admin
+        # can change order statuses. Do not expose action buttons in owner views.
+        await answer_with_premium(message, text)
     await answer_with_premium(
         message,
         f"Показано активных заказов: {len(details)}. Можно обновить список командой /orders.",
@@ -1014,8 +1016,10 @@ def _register_handlers(dp: Dispatcher) -> None:
             if not _is_global_admin(callback):
                 await callback.answer("Нет доступа", show_alert=True)
                 return
-        elif not root_admin and not _is_admin(callback):
-            await callback.answer("Нет доступа", show_alert=True)
+        elif not root_admin:
+            # A mirror owner is not allowed to process orders, even in their own bot.
+            # Only the primary DSS administrator can use order action callbacks.
+            await callback.answer("Обрабатывать заказы может только главный администратор DSS.", show_alert=True)
             return
         try:
             _, decision, order_id_s = callback.data.split(":")
