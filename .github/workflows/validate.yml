@@ -130,7 +130,7 @@ jobs:
                       ))).all()
                       assert rows == [(123, 7, 5)], rows
                       indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_items)")).fetchall()
-                      assert any(row[1] == "uq_cart_items_user_product" for row in indexes), indexes
+                      assert any(row[1] == "uq_cart_items_user_mirror_product" for row in indexes), indexes
                       settings = dict((await connection.execute(text(
                           "SELECT key, value FROM mirror_settings"
                       ))).all())

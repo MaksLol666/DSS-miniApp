@@ -66,7 +66,6 @@ class Favorite(Base):
 
 class CartItem(Base):
     __tablename__ = "cart_items"
-    __table_args__ = (UniqueConstraint("user_id", "product_id", name="uq_cart_items_user_product"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger)
     mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
@@ -133,7 +132,6 @@ class Promocode(Base):
 
 class CartPromo(Base):
     __tablename__ = "cart_promos"
-    __table_args__ = (UniqueConstraint("user_id", "code", name="uq_cart_promos_user_code"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, index=True)
     mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
@@ -143,7 +141,9 @@ class CartPromo(Base):
 
 class CartClubRedemption(Base):
     __tablename__ = "cart_club_redemptions"
-    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    mirror_id: Mapped[int | None] = mapped_column(ForeignKey("mirrors.id"), nullable=True, index=True)
     points: Mapped[int] = mapped_column(Integer, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), onupdate=func.now())
 

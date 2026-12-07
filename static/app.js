@@ -2,9 +2,12 @@
 'use strict';
 let tg = null;
 let initData = '';
+let mirrorId = null;
 function captureTelegram() {
   tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   initData = tg && tg.initData ? tg.initData : '';
+  const pathParts = window.location.pathname.split('/');
+  mirrorId = pathParts[1] === 'm' && pathParts[2] && Number.isInteger(Number(pathParts[2])) ? Number(pathParts[2]) : null;
   return !!tg;
 }
 function waitForTelegram(timeoutMs) {
@@ -108,6 +111,7 @@ async function api(path, options, allowCaptchaRetry) {
   const opts = options || {};
   const headers = Object.assign({}, opts.headers || {});
   if (initData) headers['X-Init-Data'] = initData;
+  if (mirrorId) headers['X-Mirror-ID'] = String(mirrorId);
   if (opts.body && !(opts.body instanceof FormData) && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
   const response = await fetchWithTimeout(path, Object.assign({}, opts, { headers, credentials: 'include' }), 15000);
   const body = await response.json().catch(() => ({ detail: 'Сервер вернул неожиданный ответ.' }));

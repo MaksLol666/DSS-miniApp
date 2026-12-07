@@ -49,6 +49,7 @@ async def init_db() -> None:
                 "cart_items": {"mirror_id": "INTEGER"},
                 "cart_promos": {"mirror_id": "INTEGER"},
                 "club_transactions": {"mirror_id": "INTEGER"},
+                "cart_club_redemptions": {"mirror_id": "INTEGER"},
             }
             for table, columns_to_add in migrations.items():
                 result = await connection.exec_driver_sql(f"PRAGMA table_info({table})")
@@ -107,24 +108,116 @@ async def init_db() -> None:
             if "status" not in review_columns:
                 await connection.exec_driver_sql("ALTER TABLE reviews ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'pending'")
 
+
+        # Rebuild legacy cart tables whose old unique constraints ignored mirror_id.
+        # Existing records remain attached to the primary DSS (mirror_id NULL).
+        for table, create_sql, insert_sql, legacy_indexes in [
+            (
+                "cart_items",
+                """CREATE TABLE cart_items (
+                    id INTEGER PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    mirror_id INTEGER REFERENCES mirrors(id),
+                    product_id INTEGER NOT NULL REFERENCES products(id),
+                    reserved BOOLEAN NOT NULL DEFAULT 0,
+                    quantity INTEGER NOT NULL DEFAULT 1
+                )""",
+                "INSERT INTO cart_items (id, user_id, mirror_id, product_id, reserved, quantity) "
+                "SELECT id, user_id, mirror_id, product_id, reserved, quantity FROM cart_items_legacy_mirror",
+                {"uq_cart_items_user_product"},
+            ),
+            (
+                "cart_promos",
+                """CREATE TABLE cart_promos (
+                    id INTEGER PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    mirror_id INTEGER REFERENCES mirrors(id),
+                    code VARCHAR(16) NOT NULL REFERENCES promocodes(code),
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )""",
+                "INSERT INTO cart_promos (id, user_id, mirror_id, code, created_at) "
+                "SELECT id, user_id, mirror_id, code, created_at FROM cart_promos_legacy_mirror",
+                {"uq_cart_promos_user_code"},
+            ),
+        ]:
+            index_rows = (await connection.exec_driver_sql(f"PRAGMA index_list({table})")).fetchall()
+            needs_rebuild = False
+            for index_row in index_rows:
+                index_name = index_row[1]
+                index_cols = [row[2] for row in (await connection.exec_driver_sql(
+                    f"PRAGMA index_info('{index_name}')"
+                )).fetchall()]
+                if index_row[2] and (
+                    index_name in legacy_indexes
+                    or (table == "cart_items" and index_cols == ["user_id", "product_id"])
+                    or (table == "cart_promos" and index_cols == ["user_id", "code"])
+                ):
+                    needs_rebuild = True
+                    break
+            if needs_rebuild:
+                await connection.exec_driver_sql(f"ALTER TABLE {table} RENAME TO {table}_legacy_mirror")
+                await connection.exec_driver_sql(create_sql)
+                await connection.exec_driver_sql(insert_sql)
+                await connection.exec_driver_sql(f"DROP TABLE {table}_legacy_mirror")
+
+        redemption_columns = {
+            row[1] for row in (await connection.exec_driver_sql(
+                "PRAGMA table_info(cart_club_redemptions)"
+            )).fetchall()
+        }
+        if "id" not in redemption_columns:
+            await connection.exec_driver_sql(
+                "ALTER TABLE cart_club_redemptions RENAME TO cart_club_redemptions_legacy_mirror"
+            )
+            await connection.exec_driver_sql("""
+                CREATE TABLE cart_club_redemptions (
+                    id INTEGER PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    mirror_id INTEGER REFERENCES mirrors(id),
+                    points INTEGER NOT NULL DEFAULT 0,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            await connection.exec_driver_sql("""
+                INSERT INTO cart_club_redemptions (user_id, mirror_id, points, updated_at)
+                SELECT user_id, NULL, points, updated_at FROM cart_club_redemptions_legacy_mirror
+            """)
+            await connection.exec_driver_sql("DROP TABLE cart_club_redemptions_legacy_mirror")
+
         # Merge legacy duplicate cart rows before enforcing one row per product/user.
+
         duplicate_groups = await connection.execute(text("""
-            SELECT user_id, product_id, MIN(id) AS keep_id, SUM(quantity) AS total_quantity
+            SELECT user_id, COALESCE(mirror_id, 0) AS mirror_key, product_id,
+                   MIN(id) AS keep_id, SUM(quantity) AS total_quantity
             FROM cart_items
-            GROUP BY user_id, product_id
+            GROUP BY user_id, COALESCE(mirror_id, 0), product_id
             HAVING COUNT(*) > 1
         """))
-        for user_id, product_id, keep_id, total_quantity in duplicate_groups.fetchall():
+        for user_id, mirror_key, product_id, keep_id, total_quantity in duplicate_groups.fetchall():
             await connection.execute(
                 text("UPDATE cart_items SET quantity = :quantity WHERE id = :keep_id"),
                 {"quantity": int(total_quantity or 1), "keep_id": int(keep_id)}
             )
             await connection.execute(
-                text("DELETE FROM cart_items WHERE user_id = :user_id AND product_id = :product_id AND id != :keep_id"),
-                {"user_id": int(user_id), "product_id": int(product_id), "keep_id": int(keep_id)}
+                text("""
+                    DELETE FROM cart_items
+                    WHERE user_id = :user_id AND product_id = :product_id
+                      AND COALESCE(mirror_id, 0) = :mirror_key AND id != :keep_id
+                """),
+                {"user_id": int(user_id), "product_id": int(product_id),
+                 "mirror_key": int(mirror_key), "keep_id": int(keep_id)}
             )
         await connection.exec_driver_sql(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cart_items_user_product ON cart_items(user_id, product_id)"
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cart_items_user_mirror_product "
+            "ON cart_items(user_id, COALESCE(mirror_id, 0), product_id)"
+        )
+        await connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cart_promos_user_mirror_code "
+            "ON cart_promos(user_id, COALESCE(mirror_id, 0), code)"
+        )
+        await connection.exec_driver_sql(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_cart_club_redemption_user_mirror "
+            "ON cart_club_redemptions(user_id, COALESCE(mirror_id, 0))"
         )
         await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_orders_mirror_id ON orders(mirror_id)")
         await connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_cart_items_mirror_id ON cart_items(mirror_id)")

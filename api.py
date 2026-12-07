@@ -72,8 +72,9 @@ MAX_PRODUCT_IMAGE_SIZE = 5 * 1024 * 1024
 CAPTCHA_EXEMPT = {"/api/health", "/api/auth", "/api/captcha/config", "/api/captcha/status", "/api/captcha/verify"}
 
 
-def verify_init_data(raw: str) -> dict | None:
-    if not raw or not BOT_TOKEN:
+def verify_init_data(raw: str, bot_token: str | None = None) -> dict | None:
+    signing_token = bot_token or BOT_TOKEN
+    if not raw or not signing_token:
         return None
     try:
         pairs = dict(parse_qsl(raw, keep_blank_values=True, strict_parsing=True))
@@ -81,7 +82,7 @@ def verify_init_data(raw: str) -> dict | None:
         if not got:
             return None
         check = "\n".join(f"{key}={value}" for key, value in sorted(pairs.items()))
-        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        secret = hmac.new(b"WebAppData", signing_token.encode(), hashlib.sha256).digest()
         expected = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
         if not hmac.compare_digest(expected, got):
             return None
@@ -132,14 +133,37 @@ def _verify_captcha(token: str) -> dict:
     return result
 
 
-async def current_user(x_init_data: str = Header(default="", alias="X-Init-Data")) -> dict:
-    payload = verify_init_data(x_init_data)
+async def _verify_request_init_data(raw: str, mirror_header: str | None = None) -> tuple[dict | None, int | None]:
+    if not mirror_header:
+        return verify_init_data(raw), None
+    try:
+        mirror_id = int(mirror_header)
+    except (TypeError, ValueError):
+        return None, None
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
+        if mirror is None or mirror.status != "active":
+            return None, mirror_id
+        try:
+            token = decrypt_bot_token(mirror.token_encrypted)
+        except Exception:
+            log.error("Could not decrypt signing token for mirror_id=%s", mirror_id)
+            return None, mirror_id
+    return verify_init_data(raw, token), mirror_id
+
+
+async def current_user(
+    x_init_data: str = Header(default="", alias="X-Init-Data"),
+    x_mirror_id: str | None = Header(default=None, alias="X-Mirror-ID"),
+) -> dict:
+    payload, mirror_id = await _verify_request_init_data(x_init_data, x_mirror_id)
     if not payload:
-        raise HTTPException(401, "Данные Telegram недействительны. Открой Mini App через бота.")
+        raise HTTPException(401, "Данные Telegram недействительны или зеркало неактивно. Открой Mini App через соответствующего бота.")
     async with SessionLocal() as session:
         record = await session.get(User, payload["id"])
         if record and record.is_banned and payload["id"] != ADMIN_ID:
             raise HTTPException(403, "Аккаунт заблокирован администратором.")
+    payload["mirror_id"] = mirror_id
     payload["is_admin"] = payload["id"] == ADMIN_ID
     return payload
 
@@ -374,7 +398,7 @@ async def api_security(request: Request, call_next):
     ip = request.client.host if request.client else "unknown"
     captcha_payload = None
     if SITE_KEY and PRIVATE_KEY and path not in CAPTCHA_EXEMPT:
-        captcha_payload = verify_init_data(request.headers.get("X-Init-Data", ""))
+        captcha_payload, _captcha_mirror_id = await _verify_request_init_data(request.headers.get("X-Init-Data", ""), request.headers.get("X-Mirror-ID"))
         if not captcha_payload:
             return JSONResponse(status_code=428, content={"detail": "CAPTCHA_REQUIRED"})
         user_id = int(captcha_payload["id"])
@@ -635,10 +659,13 @@ async def admin_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dic
 
 
 @app.post("/api/auth")
-async def authenticate(x_init_data: str = Header(default="", alias="X-Init-Data")):
-    payload = verify_init_data(x_init_data)
+async def authenticate(
+    x_init_data: str = Header(default="", alias="X-Init-Data"),
+    x_mirror_id: str | None = Header(default=None, alias="X-Mirror-ID"),
+):
+    payload, mirror_id = await _verify_request_init_data(x_init_data, x_mirror_id)
     if not payload:
-        raise HTTPException(401, "Данные Telegram недействительны. Открой Mini App через бота.")
+        raise HTTPException(401, "Данные Telegram недействительны или зеркало неактивно. Открой Mini App через соответствующего бота.")
     uid = payload["id"]
     username = payload.get("username") or payload.get("first_name") or "Пользователь"
     async with SessionLocal() as session:
@@ -650,7 +677,7 @@ async def authenticate(x_init_data: str = Header(default="", alias="X-Init-Data"
             record.username = username
             record.is_unreachable = False
         await session.commit()
-        return {"user_id": uid, "username": record.username, "is_admin": uid == ADMIN_ID, "is_banned": bool(record.is_banned)}
+        return {"user_id": uid, "username": record.username, "is_admin": uid == ADMIN_ID, "is_banned": bool(record.is_banned), "mirror_id": mirror_id}
 
 
 @app.get("/api/captcha/config")
@@ -697,8 +724,14 @@ async def captcha_verify(data: dict, response: Response, user: dict = Depends(cu
     return {"ok": True, "expires_at": expires}
 
 
-async def _promo_codes(session, uid: int) -> list[str]:
-    return list((await session.execute(select(CartPromo.code).where(CartPromo.user_id == uid).order_by(CartPromo.id))).scalars().all())
+def _mirror_scope(column, mirror_id: int | None):
+    return column.is_(None) if mirror_id is None else column == mirror_id
+
+
+async def _promo_codes(session, uid: int, mirror_id: int | None = None) -> list[str]:
+    return list((await session.execute(
+        select(CartPromo.code).where(CartPromo.user_id == uid, _mirror_scope(CartPromo.mirror_id, mirror_id)).order_by(CartPromo.id)
+    )).scalars().all())
 
 
 def _promo_matches_item(promo: Promocode, item: dict) -> bool:
@@ -880,11 +913,11 @@ def _club_discount_for_cart(items: list[dict], subtotal: float, config: dict | N
     }
 
 
-async def _cart(uid: int) -> dict:
+async def _cart(uid: int, mirror_id: int | None = None) -> dict:
     async with SessionLocal() as session:
         club_config = await _club_config(session)
         min_product_price = int(club_config.get("economy", {}).get("min_product_price", CLUB_MIN_PRODUCT_PRICE))
-        rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == uid).order_by(CartItem.id))).all()
+        rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == uid, _mirror_scope(CartItem.mirror_id, mirror_id)).order_by(CartItem.id))).all()
         category_names = {c.id: c.name for c in (await session.execute(select(Category))).scalars().all()}
         items = [{
             "product_id": p.id, "category_id": p.category_id, "category_name": category_names.get(p.category_id, ""),
@@ -892,11 +925,11 @@ async def _cart(uid: int) -> dict:
             "quantity": int(item.quantity or 1), "stock_qty": int(p.stock_qty or 0),
             "club_eligible": float(p.price) + 0.001 >= min_product_price,
         } for item, p in rows]
-        codes = await _promo_codes(session, uid)
+        codes = await _promo_codes(session, uid, mirror_id)
         promos = list((await session.execute(select(Promocode).where(Promocode.code.in_(codes)))).scalars().all()) if codes else []
         account = await session.get(ClubAccount, uid)
         balance = int(account.balance or 0) if account else 0
-        redemption = await session.get(CartClubRedemption, uid)
+        redemption = (await session.execute(select(CartClubRedemption).where(CartClubRedemption.user_id == uid, _mirror_scope(CartClubRedemption.mirror_id, mirror_id)))).scalar_one_or_none()
         subtotal = round(sum(float(i["price"]) * int(i.get("quantity", 1)) for i in items), 2)
         stored_points = int(redemption.points or 0) if redemption else 0
         club_offer = _club_discount_for_cart([
@@ -996,14 +1029,14 @@ async def toggle_favorite(data: FavoriteInput, user: dict = Depends(current_user
 
 @app.get("/api/cart")
 async def get_cart(user: dict = Depends(current_user)):
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/cart/add")
 async def cart_add(data: ProductId, user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Подожди завершения оформления заказа, прежде чем менять корзину.")
@@ -1012,13 +1045,13 @@ async def cart_add(data: ProductId, user: dict = Depends(current_user)):
             raise HTTPException(409, "Товар больше недоступен.")
         await _ensure_product_released(session, p, user["id"])
         existing = (await session.execute(select(CartItem).where(
-            CartItem.user_id == user["id"], CartItem.product_id == p.id
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.product_id == p.id
         ))).scalar_one_or_none()
         if existing:
             incremented = await session.execute(
                 update(CartItem)
                 .where(
-                    CartItem.user_id == user["id"],
+                    CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")),
                     CartItem.product_id == p.id,
                     CartItem.quantity < int(p.stock_qty or 0),
                 )
@@ -1029,14 +1062,14 @@ async def cart_add(data: ProductId, user: dict = Depends(current_user)):
         else:
             try:
                 async with session.begin_nested():
-                    session.add(CartItem(user_id=user["id"], product_id=p.id, reserved=False, quantity=1))
+                    session.add(CartItem(user_id=user["id"], mirror_id=user.get("mirror_id"), product_id=p.id, reserved=False, quantity=1))
                     await session.flush()
             except IntegrityError:
                 # Another add request created this row at the same time.
                 incremented = await session.execute(
                     update(CartItem)
                     .where(
-                        CartItem.user_id == user["id"],
+                        CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")),
                         CartItem.product_id == p.id,
                         CartItem.quantity < int(p.stock_qty or 0),
                     )
@@ -1045,14 +1078,14 @@ async def cart_add(data: ProductId, user: dict = Depends(current_user)):
                 if incremented.rowcount != 1:
                     raise HTTPException(409, f"Максимум в наличии: {p.stock_qty} шт.")
         await session.commit()
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/cart/quantity")
 async def cart_set_quantity(data: CartQuantityInput, user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         item = (await session.execute(select(CartItem).where(
-            CartItem.user_id == user["id"], CartItem.product_id == data.product_id
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.product_id == data.product_id
         ))).scalar_one_or_none()
         if not item:
             raise HTTPException(404, "Товар не найден в корзине.")
@@ -1063,7 +1096,7 @@ async def cart_set_quantity(data: CartQuantityInput, user: dict = Depends(curren
         changed = await session.execute(
             update(CartItem)
             .where(
-                CartItem.user_id == user["id"],
+                CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")),
                 CartItem.product_id == data.product_id,
                 CartItem.reserved.is_(False),
             )
@@ -1072,42 +1105,42 @@ async def cart_set_quantity(data: CartQuantityInput, user: dict = Depends(curren
         if changed.rowcount != 1:
             raise HTTPException(409, "Корзина уже оформляется. Попробуй изменить количество после завершения операции.")
         await session.commit()
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/cart/remove")
 async def cart_remove(data: ProductId, user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         await session.execute(delete(CartItem).where(
-            CartItem.user_id == user["id"],
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")),
             CartItem.product_id == data.product_id,
             CartItem.reserved.is_(False),
         ))
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"],
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")),
             CartItem.product_id == data.product_id,
             CartItem.reserved.is_(True),
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя изменить корзину во время оформления заказа.")
         await session.commit()
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/cart/clear")
 async def cart_clear(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя очистить корзину во время оформления заказа.")
         await session.execute(delete(CartItem).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(False)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(False)
         ))
-        await session.execute(delete(CartPromo).where(CartPromo.user_id == user["id"]))
+        await session.execute(delete(CartPromo).where(CartPromo.user_id == user["id"], _mirror_scope(CartPromo.mirror_id, user.get("mirror_id")) ))
         await session.commit()
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/club/redeem")
@@ -1115,18 +1148,18 @@ async def club_redeem(data: ClubRedeemInput, user: dict = Depends(current_user))
     uid = user["id"]
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == uid, CartItem.reserved.is_(True)
+            CartItem.user_id == uid, _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя менять списание DCP во время оформления заказа.")
         if data.points == 0:
-            await session.execute(delete(CartClubRedemption).where(CartClubRedemption.user_id == uid))
+            await session.execute(delete(CartClubRedemption).where(CartClubRedemption.user_id == uid, _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id"))))
             await session.commit()
-            return await _cart(uid)
-        codes = await _promo_codes(session, uid)
+            return await _cart(uid, user.get("mirror_id"))
+        codes = await _promo_codes(session, uid, user.get("mirror_id"))
         if codes:
             raise HTTPException(409, "DCP нельзя совмещать с обычными промокодами. Убери промокоды из корзины.")
-        rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == uid))).all()
+        rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == uid, _mirror_scope(CartItem.mirror_id, user.get("mirror_id")) ))).all()
         if not rows:
             raise HTTPException(400, "Сначала добавь товары в корзину.")
         subtotal = round(sum(float(p.price) * int(item.quantity or 1) for item, p in rows), 2)
@@ -1144,26 +1177,26 @@ async def club_redeem(data: ClubRedeemInput, user: dict = Depends(current_user))
         balance = int(account.balance or 0) if account else 0
         if balance < required_points:
             raise HTTPException(409, f"Недостаточно DCP. Нужно {required_points} DCP.")
-        redemption = await session.get(CartClubRedemption, uid)
+        redemption = (await session.execute(select(CartClubRedemption).where(CartClubRedemption.user_id == uid, _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id"))))).scalar_one_or_none()
         if redemption is None:
-            session.add(CartClubRedemption(user_id=uid, points=required_points))
+            session.add(CartClubRedemption(user_id=uid, mirror_id=user.get("mirror_id"), points=required_points))
         else:
             redemption.points = required_points
         await session.commit()
-    return await _cart(uid)
+    return await _cart(uid, user.get("mirror_id"))
 
 
 @app.post("/api/club/redeem/remove")
 async def club_redeem_remove(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя менять списание DCP во время оформления заказа.")
-        await session.execute(delete(CartClubRedemption).where(CartClubRedemption.user_id == user["id"]))
+        await session.execute(delete(CartClubRedemption).where(CartClubRedemption.user_id == user["id"], _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id"))))
         await session.commit()
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.post("/api/promo/apply")
@@ -1173,26 +1206,26 @@ async def apply_promo(data: dict, user: dict = Depends(current_user)):
         raise HTTPException(400, "Проверь написание промокода.")
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя менять промокоды во время оформления заказа.")
         promo = await session.get(Promocode, code)
         if not promo or promo.used or promo.used_count >= promo.max_uses:
             raise HTTPException(404, "Промокод не найден или исчерпан.")
-        cart_rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == user["id"]))).all()
+        cart_rows = (await session.execute(select(CartItem, Product).join(Product, CartItem.product_id == Product.id).where(CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")) ))).all()
         category_names = {c.id: c.name for c in (await session.execute(select(Category))).scalars().all()}
         cart_items = [{"product_id": p.id, "category_id": p.category_id, "category_name": category_names.get(p.category_id, ""),
             "price": float(p.price), "quantity": int(item.quantity or 1)} for item, p in cart_rows]
         if not cart_items:
             raise HTTPException(400, "Сначала добавь товары в корзину.")
         _validate_promo_for_items(promo, cart_items)
-        redemption = await session.get(CartClubRedemption, user["id"])
+        redemption = (await session.execute(select(CartClubRedemption).where(CartClubRedemption.user_id == user["id"], _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id"))))).scalar_one_or_none()
         if redemption and int(redemption.points or 0) > 0:
             raise HTTPException(409, "Сначала отключи списание DCP — клубная скидка не совмещается с промокодами.")
         if promo.owner_id not in (0, user["id"], ADMIN_ID):
             raise HTTPException(403, "Этот промокод выдан другому пользователю.")
-        codes = await _promo_codes(session, user["id"])
+        codes = await _promo_codes(session, user["id"], user.get("mirror_id"))
         if code in codes:
             raise HTTPException(409, "Этот промокод уже применён.")
         applied_promos = list((await session.execute(select(Promocode).where(Promocode.code.in_(codes)))).scalars().all()) if codes else []
@@ -1202,7 +1235,7 @@ async def apply_promo(data: dict, user: dict = Depends(current_user)):
             raise HTTPException(409, "К клубному промокоду нельзя добавлять другие промокоды.")
         if len(codes) >= MAX_PROMOS_PER_ORDER:
             raise HTTPException(409, "Можно применить не больше двух промокодов.")
-        session.add(CartPromo(user_id=user["id"], code=code))
+        session.add(CartPromo(user_id=user["id"], mirror_id=user.get("mirror_id"), code=code))
         try:
             await session.commit()
         except IntegrityError:
@@ -1218,21 +1251,21 @@ async def remove_applied_promo(data: dict, user: dict = Depends(current_user)):
         raise HTTPException(400, "Проверь код промокода.")
     async with SessionLocal() as session:
         locked = (await session.execute(select(CartItem.id).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ).limit(1))).first()
         if locked:
             raise HTTPException(409, "Нельзя менять промокоды во время оформления заказа.")
-        result = await session.execute(delete(CartPromo).where(CartPromo.user_id == user["id"], CartPromo.code == code))
+        result = await session.execute(delete(CartPromo).where(CartPromo.user_id == user["id"], _mirror_scope(CartPromo.mirror_id, user.get("mirror_id")), CartPromo.code == code))
         await session.commit()
         if result.rowcount == 0:
             raise HTTPException(404, "Промокод не найден в корзине.")
-    return await _cart(user["id"])
+    return await _cart(user["id"], user.get("mirror_id"))
 
 
 @app.get("/api/promo/applied")
 async def get_applied_promos(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
-        return {"codes": await _promo_codes(session, user["id"])}
+        return {"codes": await _promo_codes(session, user["id"], user.get("mirror_id"))}
 
 
 @app.post("/api/checkout")
@@ -1244,12 +1277,12 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
     async with SessionLocal() as session:
         checkout_claim = await session.execute(
             update(CartItem)
-            .where(CartItem.user_id == user["id"], CartItem.reserved.is_(False))
+            .where(CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(False))
             .values(reserved=True)
         )
         if checkout_claim.rowcount == 0:
             has_cart = (await session.execute(
-                select(CartItem.id).where(CartItem.user_id == user["id"]).limit(1)
+                select(CartItem.id).where(CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")) ).limit(1)
             )).first()
             if not has_cart:
                 raise HTTPException(400, "Корзина пуста.")
@@ -1257,7 +1290,7 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
         rows = (await session.execute(
             select(CartItem, Product)
             .join(Product, CartItem.product_id == Product.id)
-            .where(CartItem.user_id == user["id"])
+            .where(CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")) )
             .order_by(CartItem.id)
         )).all()
         if not rows or any(bool(cart_item.reserved) is False for cart_item, _product in rows):
@@ -1271,7 +1304,7 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
         items = [{"product_id": p.id, "category_id": p.category_id, "category_name": category_names.get(p.category_id, ""),
             "brand": p.brand, "flavor": p.flavor, "description": p.description or "", "price": float(p.price), "cost_price": float(p.cost_price) if p.cost_price is not None else None,
             "quantity": int(cart_item.quantity or 1)} for cart_item, p in rows]
-        codes = await _promo_codes(session, user["id"])
+        codes = await _promo_codes(session, user["id"], user.get("mirror_id"))
         promos = list((await session.execute(select(Promocode).where(Promocode.code.in_(codes)))).scalars().all()) if codes else []
         if len(codes) != len(promos) or any(p.used or p.used_count >= p.max_uses for p in promos):
             raise HTTPException(409, "Один из промокодов больше недоступен.")
@@ -1297,7 +1330,7 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
             )
             if reserved.rowcount != 1:
                 raise HTTPException(409, f"Промокод {promo.code} уже использован или исчерпан.")
-        redemption = await session.get(CartClubRedemption, user["id"])
+        redemption = (await session.execute(select(CartClubRedemption).where(CartClubRedemption.user_id == user["id"], _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id"))))).scalar_one_or_none()
         dcp_spent = int(redemption.points or 0) if redemption else 0
         club_discount = 0.0
         account = None
@@ -1323,7 +1356,7 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
             totals["fixed_discount"] = 0
         delivery_price = DELIVERY_PRICE if data.delivery_type == "cdek" else 0
         final = round(totals["total"] + delivery_price, 2)
-        order = Order(user_id=user["id"], total=final, status="accepted", promo_codes=",".join(codes) if codes else None,
+        order = Order(user_id=user["id"], mirror_id=user.get("mirror_id"), total=final, status="accepted", promo_codes=",".join(codes) if codes else None,
             dcp_spent=dcp_spent, club_discount=club_discount,
             delivery_type=data.delivery_type, delivery_name=data.delivery_name.strip() if data.delivery_name else None,
             delivery_phone=data.delivery_phone.strip() if data.delivery_phone else None,
@@ -1356,15 +1389,16 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
         # Remove only the cart snapshot claimed by this checkout. Any item added
         # after the snapshot remains in the user's cart for the next order.
         await session.execute(delete(CartItem).where(
-            CartItem.user_id == user["id"], CartItem.reserved.is_(True)
+            CartItem.user_id == user["id"], _mirror_scope(CartItem.mirror_id, user.get("mirror_id")), CartItem.reserved.is_(True)
         ))
         if codes:
             await session.execute(delete(CartPromo).where(
-                CartPromo.user_id == user["id"], CartPromo.code.in_(codes)
+                CartPromo.user_id == user["id"], _mirror_scope(CartPromo.mirror_id, user.get("mirror_id")), CartPromo.code.in_(codes)
             ))
         if dcp_spent:
             await session.execute(delete(CartClubRedemption).where(
                 CartClubRedemption.user_id == user["id"],
+                _mirror_scope(CartClubRedemption.mirror_id, user.get("mirror_id")),
                 CartClubRedemption.points == dcp_spent,
             ))
         if dcp_spent:
@@ -1392,7 +1426,7 @@ async def _order_items(session, order_id: int) -> list[dict]:
 @app.get("/api/orders")
 async def orders(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
-        rows = (await session.execute(select(Order).where(Order.user_id == user["id"]).order_by(Order.created_at.desc()).limit(50))).scalars().all()
+        rows = (await session.execute(select(Order).where(Order.user_id == user["id"], _mirror_scope(Order.mirror_id, user.get("mirror_id"))).order_by(Order.created_at.desc()).limit(50))).scalars().all()
         reviewed = set((await session.execute(select(Review.order_id).where(Review.user_id == user["id"]))).scalars().all())
         result = []
         for o in rows:
