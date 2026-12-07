@@ -36,6 +36,7 @@ class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
             })),
             patch("mirrors.runtime.send_mirror_admin", new=AsyncMock()),
             patch("mirrors.runtime.send_mirror_message", new=AsyncMock()),
+            patch.object(api.bot, "notify_admin", new=AsyncMock(return_value=True)),
             patch.object(api, "_award_season_points", new=AsyncMock(return_value=0)),
             patch.object(api, "_sync_club_activity", new=AsyncMock(return_value=[])),
         ]
@@ -75,6 +76,36 @@ class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
             item.stop()
         api.SessionLocal = self.original_session_local
         await self.engine.dispose()
+
+    async def test_mirror_order_notifies_primary_dss_admin(self):
+        await api.checkout(api.CheckoutInput(delivery_type="pickup"), {
+            "id": self.buyer_id, "username": "mirror-buyer", "mirror_id": self.mirror_id,
+        })
+        central_notify = self.checkout_patches[6].new
+        central_notify.assert_awaited_once()
+        args = central_notify.await_args.args
+        self.assertIn("/orders в основном DSS-боте", args[0])
+        self.assertIsInstance(args[1], int)
+
+    async def test_primary_admin_can_process_mirror_order(self):
+        async with self.sessions() as session:
+            order = Order(
+                user_id=self.buyer_id, mirror_id=self.mirror_id, total=100,
+                status="accepted", delivery_type="pickup",
+            )
+            session.add(order)
+            await session.flush()
+            order_id = order.id
+            await session.commit()
+
+        result = await api._set_order_status(
+            order_id, "assembling", actor_id=999999,
+            enforce_mirror_scope=False,
+        )
+        self.assertEqual(result["status"], "assembling")
+        async with self.sessions() as session:
+            order = await session.get(Order, order_id)
+            self.assertEqual(order.status, "assembling")
 
     async def test_activation_creation_reward_is_credited_once(self):
         with patch.object(api, "configure_webhook", new=AsyncMock(return_value=(
