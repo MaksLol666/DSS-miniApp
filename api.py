@@ -400,6 +400,10 @@ async def api_security(request: Request, call_next):
     path = request.url.path
     if not path.startswith("/api/"):
         return await call_next(request)
+    # Telegram webhook authentication is its per-bot secret header; browser CAPTCHA
+    # and user/IP request throttles must not block Telegram delivery retries.
+    if path.startswith("/api/telegram/webhook/"):
+        return await call_next(request)
     now = time.monotonic()
     ip = request.client.host if request.client else "unknown"
     captcha_payload = None
