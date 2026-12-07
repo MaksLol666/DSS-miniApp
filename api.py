@@ -29,8 +29,8 @@ from config import (
 from database.db import SessionLocal, engine, init_db
 from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon, SupportTicket, SupportMessage, DssIdentity, Mirror, MirrorOwner, MirrorEvent, MirrorSetting
 from image_utils import optimize_product_image
-from mirrors.security import encrypt_bot_token
-from mirrors.service import inspect_bot_token
+from mirrors.security import decrypt_bot_token, encrypt_bot_token
+from mirrors.service import inspect_bot_token, remove_webhook
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("dss.api")
@@ -573,18 +573,54 @@ async def admin_mirrors_list(user: dict = Depends(admin_user)):
         } for mirror, owner_id in rows]}
 
 
+@app.post("/api/mirrors/{mirror_id}/status")
+async def owner_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dict = Depends(current_user)):
+    status = data.status.strip().lower()
+    if status not in {"disabled", "pending"}:
+        raise HTTPException(400, "Владелец может отключить зеркало или отправить его на повторную настройку.")
+    async with SessionLocal() as session:
+        mirror = (await session.execute(
+            select(Mirror).join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
+            .where(Mirror.id == mirror_id, MirrorOwner.user_id == user["id"])
+        )).scalar_one_or_none()
+        if mirror is None:
+            raise HTTPException(404, "Зеркало не найдено.")
+        if mirror.status == "banned":
+            raise HTTPException(403, "Зеркало заблокировано администратором.")
+        if status == "pending" and mirror.status == "disabled":
+            # A user may request reactivation, but only the webhook verifier can mark it active.
+            mirror.status = "pending"
+        elif status == "disabled":
+            if mirror.status == "active":
+                token = decrypt_bot_token(mirror.token_encrypted)
+                try:
+                    await remove_webhook(token)
+                except Exception:
+                    log.warning("Could not remove webhook for mirror_id=%s", mirror.id)
+            mirror.status = "disabled"
+        await _write_mirror_event(session, mirror.id, user["id"], "owner_status_changed", {"status": mirror.status})
+        await session.commit()
+        return {"ok": True, "id": mirror.id, "status": mirror.status}
+
+
 @app.post("/api/admin/mirrors/{mirror_id}/status")
 async def admin_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dict = Depends(admin_user)):
     status = data.status.strip().lower()
-    if status not in {"disabled", "banned"}:
-        raise HTTPException(400, "Администратор может вручную отключить или заблокировать зеркало.")
+    if status not in {"disabled", "banned", "pending"}:
+        raise HTTPException(400, "Администратор может отключить, заблокировать или вернуть зеркало на проверку.")
     async with SessionLocal() as session:
         mirror = await session.get(Mirror, mirror_id)
         if mirror is None:
             raise HTTPException(404, "Зеркало не найдено.")
+        if status in {"disabled", "banned"} and mirror.status == "active":
+            token = decrypt_bot_token(mirror.token_encrypted)
+            try:
+                await remove_webhook(token)
+            except Exception:
+                log.warning("Could not remove webhook for mirror_id=%s", mirror.id)
         mirror.status = status
         mirror.last_error = None
-        await _write_mirror_event(session, mirror.id, user["id"], "status_changed", {"status": status})
+        await _write_mirror_event(session, mirror.id, user["id"], "admin_status_changed", {"status": status})
         await session.commit()
         return {"ok": True, "id": mirror.id, "status": mirror.status}
 
