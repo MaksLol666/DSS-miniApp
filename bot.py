@@ -350,7 +350,7 @@ async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, init
     prompt = f"💬 Обращение DSS SUPPORT #{ticket_id} создано. Продолжи диалог прямо здесь — отправь следующим сообщением уточнение или вопрос. Администратор ответит в этом чате."
     try:
         sent_user = await _current_bot().send_message(user_id, prompt, entities=_premium_entities(prompt), disable_web_page_preview=True)
-        result["user_current_bot()_message_id"] = sent_user.message_id
+        result["user_bot_message_id"] = sent_user.message_id
     except Exception:
         log.exception("Не удалось отправить подтверждение DSS SUPPORT пользователю %s", user_id)
     if _current_admin_id():
@@ -361,7 +361,7 @@ async def notify_support_ticket(ticket_id: int, user_id: int, subject: str, init
                 InlineKeyboardButton(text="Закрыть тикет", callback_data=f"support:close:{ticket_id}"),
             ]])
             sent_admin = await _current_bot().send_message(_current_admin_id(), text, entities=_premium_entities(text), reply_markup=keyboard, disable_web_page_preview=True)
-            result["admin_current_bot()_message_id"] = sent_admin.message_id
+            result["admin_bot_message_id"] = sent_admin.message_id
         except Exception:
             log.exception("Не удалось уведомить администратора о DSS SUPPORT #%s", ticket_id)
     return result
@@ -379,8 +379,8 @@ async def close_support_ticket(ticket_id: int) -> dict:
         ticket.status = "closed"
         await session.commit()
         user_id = ticket.user_id
-        user_ids = _ticket_ids(ticket.user_message_ids) + _ticket_ids(ticket.user_current_bot()_message_ids)
-        admin_ids = _ticket_ids(ticket.admin_message_ids) + _ticket_ids(ticket.admin_current_bot()_message_ids)
+        user_ids = _ticket_ids(ticket.user_message_ids) + _ticket_ids(ticket.user_bot_message_ids)
+        admin_ids = _ticket_ids(ticket.admin_message_ids) + _ticket_ids(ticket.admin_bot_message_ids)
     deleted = failed = 0
     for chat_id, message_ids in ((user_id, user_ids), (_current_admin_id(), admin_ids)):
         if not chat_id:
@@ -422,7 +422,7 @@ async def _handle_support_user_message(message: Message):
     async with SessionLocal() as session:
         ticket = await session.get(SupportTicket, ticket_id)
         if ticket and ticket.status == "open":
-            _append_ticket_ids(ticket, "admin_current_bot()_message_ids", [forwarded.message_id])
+            _append_ticket_ids(ticket, "admin_bot_message_ids", [forwarded.message_id])
             await session.commit()
 
 
@@ -650,7 +650,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if ticket and ticket.status == "open":
-                    _append_ticket_ids(ticket, "admin_current_bot()_message_ids", [sent.message_id])
+                    _append_ticket_ids(ticket, "admin_bot_message_ids", [sent.message_id])
                     await session.commit()
 
     @dp.message(Command("help"))
@@ -908,7 +908,7 @@ def _register_handlers(dp: Dispatcher) -> None:
             async with SessionLocal() as session:
                 ticket = await session.get(SupportTicket, ticket_id)
                 if ticket:
-                    _append_ticket_ids(ticket, "user_current_bot()_message_ids", [sent.message_id])
+                    _append_ticket_ids(ticket, "user_bot_message_ids", [sent.message_id])
                     session.add(SupportMessage(ticket_id=ticket_id, sender_id=message.from_user.id, is_admin=True, text=text))
                     await session.commit()
             return
