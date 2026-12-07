@@ -503,6 +503,51 @@ async def _activate_mirror(mirror_id: int, actor_id: int, award_creation: bool =
     return True
 
 
+
+async def _mirror_stats(session, mirror_id: int, owner_id: int) -> dict:
+    total = int((await session.execute(
+        select(func.count(Order.id)).where(Order.mirror_id == mirror_id)
+    )).scalar() or 0)
+    completed = int((await session.execute(
+        select(func.count(Order.id)).where(Order.mirror_id == mirror_id, Order.status == "completed")
+    )).scalar() or 0)
+    pending = int((await session.execute(
+        select(func.count(Order.id)).where(
+            Order.mirror_id == mirror_id,
+            Order.status.in_(("accepted", "assembling", "assembled", "in_transit")),
+        )
+    )).scalar() or 0)
+    revenue = float((await session.execute(
+        select(func.coalesce(func.sum(Order.total), 0)).where(
+            Order.mirror_id == mirror_id, Order.status == "completed"
+        )
+    )).scalar() or 0)
+    customers = int((await session.execute(
+        select(func.count(func.distinct(Order.user_id))).where(Order.mirror_id == mirror_id)
+    )).scalar() or 0)
+    sold_units = int((await session.execute(
+        select(func.coalesce(func.sum(OrderItem.quantity), 0))
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(Order.mirror_id == mirror_id, Order.status == "completed")
+    )).scalar() or 0)
+    dcp_earned = int((await session.execute(
+        select(func.coalesce(func.sum(ClubTransaction.amount), 0)).where(
+            ClubTransaction.user_id == owner_id,
+            ClubTransaction.mirror_id == mirror_id,
+            ClubTransaction.kind == "earn",
+        )
+    )).scalar() or 0)
+    return {
+        "orders": total,
+        "completed": completed,
+        "pending": pending,
+        "revenue": round(revenue, 2),
+        "customers": customers,
+        "sold_units": sold_units,
+        "dcp_earned": dcp_earned,
+    }
+
+
 @app.get("/api/mirrors")
 async def mirrors_list(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
@@ -517,6 +562,17 @@ async def mirrors_list(user: dict = Depends(current_user)):
             .where(MirrorOwner.user_id == user["id"])
             .order_by(Mirror.created_at.desc(), Mirror.id.desc())
         )).all()
+        mirrors = []
+        for mirror, _owner in rows:
+            mirrors.append({
+                "id": mirror.id,
+                "username": mirror.username,
+                "first_name": mirror.first_name,
+                "status": mirror.status,
+                "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
+                "last_error": mirror.last_error if user["id"] == ADMIN_ID else None,
+                "stats": await _mirror_stats(session, mirror.id, user["id"]),
+            })
         return {
             "enabled": settings["enabled"] == "1",
             "minimum_rank": minimum,
@@ -524,14 +580,7 @@ async def mirrors_list(user: dict = Depends(current_user)):
             "eligible": eligible,
             "creation_reward": int(settings["creation_reward"]),
             "order_reward": int(settings["order_reward"]),
-            "mirrors": [{
-                "id": mirror.id,
-                "username": mirror.username,
-                "first_name": mirror.first_name,
-                "status": mirror.status,
-                "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
-                "last_error": mirror.last_error if user["id"] == ADMIN_ID else None,
-            } for mirror, _owner in rows],
+            "mirrors": mirrors,
         }
 
 
@@ -673,16 +722,38 @@ async def admin_mirrors_list(user: dict = Depends(admin_user)):
             .join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
             .order_by(Mirror.created_at.desc(), Mirror.id.desc())
         )).all()
-        return {"mirrors": [{
-            "id": mirror.id,
-            "telegram_bot_id": mirror.telegram_bot_id,
-            "username": mirror.username,
-            "first_name": mirror.first_name,
-            "owner_id": owner_id,
-            "status": mirror.status,
-            "last_error": mirror.last_error,
-            "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
-        } for mirror, owner_id in rows]}
+        mirrors = []
+        for mirror, owner_id in rows:
+            mirrors.append({
+                "id": mirror.id,
+                "telegram_bot_id": mirror.telegram_bot_id,
+                "username": mirror.username,
+                "first_name": mirror.first_name,
+                "owner_id": owner_id,
+                "status": mirror.status,
+                "last_error": mirror.last_error,
+                "created_at": mirror.created_at.isoformat() if mirror.created_at else "",
+                "stats": await _mirror_stats(session, mirror.id, owner_id),
+            })
+        return {"mirrors": mirrors}
+
+
+
+@app.get("/api/admin/mirrors/events")
+async def admin_mirror_events(limit: int = 100, user: dict = Depends(admin_user)):
+    limit = max(1, min(int(limit), 250))
+    async with SessionLocal() as session:
+        rows = (await session.execute(
+            select(MirrorEvent).order_by(MirrorEvent.id.desc()).limit(limit)
+        )).scalars().all()
+        return {"events": [{
+            "id": event.id,
+            "mirror_id": event.mirror_id,
+            "actor_id": event.actor_id,
+            "event_type": event.event_type,
+            "details": event.details,
+            "created_at": event.created_at.isoformat() if event.created_at else "",
+        } for event in rows]}
 
 
 @app.post("/api/mirrors/{mirror_id}/status")
