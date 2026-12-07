@@ -256,18 +256,13 @@ async def _migrate_legacy_columns() -> None:
         ("club_monthly_coupons", "notified", "INTEGER DEFAULT 0"),
     ]
     async with engine.begin() as connection:
-        is_postgres = connection.dialect.name == "postgresql"
+        if connection.dialect.name != "sqlite":
+            raise RuntimeError("DSS supports SQLite only")
         for table, column, sql_type in columns:
-            statement = (
-                f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {sql_type}"
-                if is_postgres else
-                f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"
-            )
             try:
-                await connection.execute(text(statement))
+                await connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {sql_type}"))
             except Exception as exc:
-                # Ignore only SQLite's expected duplicate-column error.
-                if connection.dialect.name != "sqlite" or "duplicate column name" not in str(exc).lower():
+                if "duplicate column name" not in str(exc).lower():
                     raise
 
 

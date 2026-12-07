@@ -91,7 +91,7 @@
 - **FastAPI** — HTTP API и раздача Mini App.
 - **aiogram 3** — Telegram Bot API, команды, inline-кнопки и уведомления.
 - **SQLAlchemy 2 + asyncio** — ORM и асинхронная работа с базой.
-- **SQLite + aiosqlite** — база по умолчанию; код также содержит поддержку PostgreSQL через соответствующий async-драйвер.
+- **SQLite + aiosqlite** — единственная поддерживаемая база данных. PostgreSQL и платные внешние БД не используются.
 - **HTML / CSS / JavaScript** — клиентская часть без React, Vite и npm-сборки.
 - **Pillow** — проверка, обработка и конвертация изображений в WebP.
 - **Pydantic 2** — проверка входных данных API.
@@ -160,7 +160,7 @@
 | `BOT_TOKEN` | Токен Telegram-бота. Обязателен для работы бота |
 | `ADMIN_ID` | Telegram ID администратора |
 | `MINIAPP_URL` | Публичный HTTPS-адрес Mini App |
-| `DB_URL` | Строка подключения к базе данных; по умолчанию `sqlite+aiosqlite:///data/shop.db` |
+| `DB_URL` | Путь к SQLite; используйте `sqlite+aiosqlite:///data/shop.db`. Другие СУБД не поддерживаются. |
 | `PORT` | Порт HTTP-сервера; по умолчанию `3000` |
 | `DDOS_GUARD_SITE_KEY` | Публичный ключ DDoS-Guard dCAPTCHA |
 | `DDOS_GUARD_SECRET_KEY` | Секретный ключ проверки dCAPTCHA |

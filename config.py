@@ -17,6 +17,8 @@ ADMIN_ID = _int_env("ADMIN_ID", 0)
 MINIAPP_URL = os.getenv("MINIAPP_URL", "https://dss-mm-shop.bothost.tech/").strip().rstrip("/")
 # Keep the same relative database path as the original project to preserve data.
 DB_URL = os.getenv("DB_URL", "sqlite+aiosqlite:///data/shop.db").strip()
+if not DB_URL.startswith("sqlite+"):
+    raise RuntimeError("DSS supports SQLite only. Configure DB_URL=sqlite+aiosqlite:///data/shop.db")
 CATEGORIES = ["Жижа", "Устройства", "Одноразки", "Снюс", "Пластинки", "Расходники", "Наборы"]
 REFERRAL_BONUS_PERCENT = 15
 REFERRAL_MILESTONE = 10

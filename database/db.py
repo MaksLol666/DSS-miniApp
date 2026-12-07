@@ -6,14 +6,15 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from config import DB_URL
 from database.models import Base
 
-if DB_URL.startswith("sqlite"):
-    Path("data").mkdir(parents=True, exist_ok=True)
+if not DB_URL.startswith("sqlite+"):
+    raise RuntimeError("DSS supports SQLite only. Set DB_URL to sqlite+aiosqlite:///data/shop.db")
+Path("data").mkdir(parents=True, exist_ok=True)
 
 engine = create_async_engine(
     DB_URL,
     echo=False,
     pool_pre_ping=True,
-    connect_args={"timeout": 30} if DB_URL.startswith("sqlite") else {},
+    connect_args={"timeout": 30},
 )
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -106,52 +107,6 @@ async def init_db() -> None:
             if "status" not in review_columns:
                 await connection.exec_driver_sql("ALTER TABLE reviews ADD COLUMN status VARCHAR(16) NOT NULL DEFAULT 'pending'")
 
-        else:
-            postgres_migrations = [
-                "ALTER TABLE club_cosmetics ADD COLUMN IF NOT EXISTS image_url VARCHAR(512) NOT NULL DEFAULT ''",
-                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS user_message_ids TEXT NOT NULL DEFAULT '[]'",
-                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS admin_message_ids TEXT NOT NULL DEFAULT '[]'",
-                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS user_bot_message_ids TEXT NOT NULL DEFAULT '[]'",
-                "ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS admin_bot_message_ids TEXT NOT NULL DEFAULT '[]'",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS stock_qty INTEGER NOT NULL DEFAULT 1",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS image_urls VARCHAR(4096) NOT NULL DEFAULT '[]'",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS cost_price FLOAT",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS public_release_at TIMESTAMP",
-                "ALTER TABLE products ADD COLUMN IF NOT EXISTS rank_release_dates TEXT NOT NULL DEFAULT '{}'",
-                "ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1",
-                "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS quantity INTEGER NOT NULL DEFAULT 1",
-                "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS cost_price_snapshot FLOAT",
-                "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS brand_snapshot VARCHAR(64)",
-                "ALTER TABLE order_items ADD COLUMN IF NOT EXISTS flavor_snapshot VARCHAR(64)",
-                "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS target_type VARCHAR(16) NOT NULL DEFAULT 'all'",
-                "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS target_id INTEGER",
-                "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS min_order FLOAT NOT NULL DEFAULT 0",
-                "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS starts_at TIMESTAMP",
-                "ALTER TABLE promocodes ADD COLUMN IF NOT EXISTS expires_at TIMESTAMP",
-                "ALTER TABLE reviews ADD COLUMN IF NOT EXISTS status VARCHAR(16) NOT NULL DEFAULT 'pending'",
-                "ALTER TABLE orders ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
-                "ALTER TABLE cart_items ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
-                "ALTER TABLE cart_promos ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
-                "ALTER TABLE club_transactions ADD COLUMN IF NOT EXISTS mirror_id INTEGER",
-            ]
-            for statement in postgres_migrations:
-                await connection.exec_driver_sql(statement)
-            await connection.exec_driver_sql(
-                "UPDATE cart_items SET quantity = 1 WHERE quantity IS NULL OR quantity < 1"
-            )
-            await connection.exec_driver_sql(
-                "UPDATE order_items SET quantity = 1 WHERE quantity IS NULL OR quantity < 1"
-            )
-            await connection.exec_driver_sql("UPDATE orders SET status = 'accepted' WHERE status = 'pending'")
-            await connection.exec_driver_sql("UPDATE orders SET status = 'completed' WHERE status = 'approved'")
-            await connection.exec_driver_sql("""
-                INSERT INTO order_status_history (order_id, status, changed_by, note)
-                SELECT o.id, o.status, NULL, 'Исторический статус'
-                FROM orders o
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM order_status_history h WHERE h.order_id = o.id
-                )
-            """)
         # Merge legacy duplicate cart rows before enforcing one row per product/user.
         duplicate_groups = await connection.execute(text("""
             SELECT user_id, product_id, MIN(id) AS keep_id, SUM(quantity) AS total_quantity
