@@ -1402,7 +1402,7 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
                 CartClubRedemption.points == dcp_spent,
             ))
         if dcp_spent:
-            session.add(ClubTransaction(user_id=user["id"], event_key=f"order:{order.id}:club-spend", kind="spend", amount=-dcp_spent,
+            session.add(ClubTransaction(user_id=user["id"], mirror_id=user.get("mirror_id"), event_key=f"order:{order.id}:club-spend", kind="spend", amount=-dcp_spent,
                 balance_after=int(account.balance or 0), reason=f"Скидка DSS CLUB по заказу DSS-{order.id:06d}"))
         await session.commit()
         await session.refresh(order)
@@ -1481,7 +1481,7 @@ SEASON_TOP_REWARDS = [
 
 ]
 
-async def _award_club_dcp(session, user_id: int, amount: int, event_key: str, reason: str) -> int:
+async def _award_club_dcp(session, user_id: int, amount: int, event_key: str, reason: str, mirror_id: int | None = None) -> int:
     if amount <= 0:
         return 0
     account = await session.get(ClubAccount, user_id)
@@ -1494,7 +1494,7 @@ async def _award_club_dcp(session, user_id: int, amount: int, event_key: str, re
             # A parallel request created the account first.
             pass
     transaction = ClubTransaction(
-        user_id=user_id, event_key=event_key, kind="earn", amount=amount,
+        user_id=user_id, mirror_id=mirror_id, event_key=event_key, kind="earn", amount=amount,
         balance_after=0, reason=reason
     )
     try:
@@ -3224,7 +3224,7 @@ async def _create_promo(session, owner_id: int, kind: str, amount: float, max_us
 ORDER_STATUS_LABELS = {"accepted": "Принят", "assembling": "В сборке", "assembled": "Собран", "in_transit": "В пути", "completed": "Выполнен", "rejected": "Отклонён"}
 
 
-async def _set_order_status(order_id: int, new_status: str, actor_id: int | None = None) -> dict:
+async def _set_order_status(order_id: int, new_status: str, actor_id: int | None = None, expected_mirror_id: int | None = None, enforce_mirror_scope: bool = False) -> dict:
     if new_status not in ORDER_STATUS_LABELS:
         raise HTTPException(400, "Неизвестный статус заказа.")
     notifications: list[tuple[int, str]] = []
@@ -3232,6 +3232,17 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
         order = await session.get(Order, order_id)
         if not order:
             raise HTTPException(404, "Заказ не найден.")
+        if enforce_mirror_scope:
+            if order.mirror_id != expected_mirror_id:
+                raise HTTPException(404, "Заказ не найден в этом магазине.")
+            if expected_mirror_id is not None:
+                owner_id = await session.scalar(
+                    select(MirrorOwner.user_id).where(
+                        MirrorOwner.mirror_id == expected_mirror_id, MirrorOwner.role == "owner"
+                    ).limit(1)
+                )
+                if owner_id is None or int(owner_id) != int(actor_id or 0):
+                    raise HTTPException(403, "Нет доступа к заказам этого зеркала.")
         current = order.status or "accepted"
         if current in ("completed", "rejected"):
             raise HTTPException(409, "Заказ уже завершён.")
@@ -3365,6 +3376,25 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
                             if milestone_code:
                                 notifications.append((ref_id, f"🏆 Уже {referral_count} купивших рефералов! Промокод на −{REFERRAL_MILESTONE_DISCOUNT}%: {milestone_code}"))
                 await session.flush()
+                if order.mirror_id is not None:
+                    mirror_owner_id = await session.scalar(
+                        select(MirrorOwner.user_id).where(
+                            MirrorOwner.mirror_id == order.mirror_id, MirrorOwner.role == "owner"
+                        ).limit(1)
+                    )
+                    if mirror_owner_id is not None and int(mirror_owner_id) != int(order.user_id):
+                        reward_setting = await session.get(MirrorSetting, "order_reward")
+                        partner_reward = max(0, int(reward_setting.value if reward_setting else "50"))
+                        owner_earned = await _award_club_dcp(
+                            session,
+                            int(mirror_owner_id),
+                            partner_reward,
+                            f"mirror:order:{order.mirror_id}:{order.id}:owner_reward",
+                            f"Партнёрская награда за заказ DSS-{order.id:06d} в зеркале @{(await session.get(Mirror, order.mirror_id)).username}",
+                            mirror_id=order.mirror_id,
+                        )
+                        if owner_earned:
+                            notifications.append((int(mirror_owner_id), f"💜 DSS MIRRORS: +{owner_earned} DCP за завершённый заказ другого покупателя в твоём зеркале."))
                 notifications.extend((buyer.id, msg) for msg in await _sync_club_activity(session, buyer.id))
                 if buyer.referrer_id:
                     notifications.extend((buyer.referrer_id, msg) for msg in await _sync_club_activity(session, buyer.referrer_id))
@@ -3373,12 +3403,36 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
             notifications.append((buyer.id, msg))
         await session.commit()
     for user_id, message in notifications:
-        await bot.send_message_safe(user_id, message)
+        if order.mirror_id is not None:
+            try:
+                from mirrors.runtime import send_mirror_message
+                await send_mirror_message(order.mirror_id, user_id, message)
+            except Exception:
+                log.warning("Mirror notification failed mirror_id=%s recipient_id=%s", order.mirror_id, user_id)
+        else:
+            await bot.send_message_safe(user_id, message)
     return {"status": new_status, "order_id": order_id, "order_number": f"DSS-{order_id:06d}"}
 
 
-async def _process_order(order_id: int, approve: bool) -> dict:
-    return await _set_order_status(order_id, "assembling" if approve else "rejected", ADMIN_ID)
+async def _process_order(order_id: int, decision, mirror_id: int | None = None, owner_id: int | None = None) -> dict:
+    if isinstance(decision, bool):
+        new_status = "assembling" if decision else "rejected"
+    else:
+        new_status = {
+            "approve": "assembling",
+            "reject": "rejected",
+            "assembled": "assembled",
+            "in_transit": "in_transit",
+            "complete": "completed",
+        }.get(str(decision))
+    if new_status is None:
+        raise HTTPException(400, "Неизвестное действие с заказом.")
+    actor_id = owner_id if owner_id is not None else ADMIN_ID
+    return await _set_order_status(
+        order_id, new_status, actor_id,
+        expected_mirror_id=mirror_id,
+        enforce_mirror_scope=True,
+    )
 
 
 @app.get("/api/admin/products")
