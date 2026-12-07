@@ -153,7 +153,10 @@ jobs:
                           )
                       """)
                       await connection.exec_driver_sql(
-                          "INSERT INTO cart_items (id, user_id, product_id, quantity) VALUES (1, 123, 7, 2), (2, 123, 7, 3)"
+                          "INSERT INTO cart_items (id, user_id, product_id, quantity) VALUES (1, 123, 7, 2), (2, 123, 7, 3), (3, 456, 8, 1)"
+                      )
+                      await connection.exec_driver_sql(
+                          "CREATE UNIQUE INDEX legacy_cart_unique ON cart_items(user_id, product_id) WHERE product_id = 8"
                       )
                       await connection.exec_driver_sql("""
                           CREATE TABLE cart_promos (
@@ -178,7 +181,7 @@ jobs:
                       rows = (await connection.execute(text(
                           "SELECT user_id, product_id, quantity FROM cart_items"
                       ))).all()
-                      assert rows == [(123, 7, 5)], rows
+                      assert rows == [(123, 7, 5), (456, 8, 1)], rows
                       promo_rows = (await connection.execute(text("SELECT user_id, mirror_id, code FROM cart_promos"))).all()
                       assert promo_rows == [(123, None, "LEGACY")], promo_rows
                       redemption_rows = (await connection.execute(text("SELECT user_id, mirror_id, points FROM cart_club_redemptions"))).all()
