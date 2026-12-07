@@ -15,6 +15,8 @@ from database.models import (
     Base, CartItem, Category, ClubAccount, ClubTransaction, Mirror,
     MirrorOwner, Order, OrderItem, Product, User,
 )
+from mirrors.security import encrypt_bot_token
+
 
 
 class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
@@ -47,7 +49,7 @@ class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
             mirror = Mirror(
                 telegram_bot_id=810010,
                 username="order_flow_test_mirror",
-                token_encrypted="test-encrypted-token",
+                token_encrypted=encrypt_bot_token("123456789:TEST_MIRROR_TOKEN"),
                 status="active",
             )
             category = Category(name="Тестовая категория")
@@ -73,6 +75,34 @@ class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
             item.stop()
         api.SessionLocal = self.original_session_local
         await self.engine.dispose()
+
+    async def test_activation_creation_reward_is_credited_once(self):
+        with patch.object(api, "configure_webhook", new=AsyncMock(return_value=(
+            "test-webhook-secret", "test-webhook-secret-hash"
+        ))):
+            first_activation = await api._activate_mirror(
+                self.mirror_id, self.owner_id, award_creation=True,
+            )
+            second_activation = await api._activate_mirror(
+                self.mirror_id, self.owner_id, award_creation=True,
+            )
+
+        self.assertTrue(first_activation)
+        self.assertTrue(second_activation)
+        async with self.sessions() as session:
+            account = await session.get(ClubAccount, self.owner_id)
+            transactions = (await session.execute(
+                select(ClubTransaction).where(
+                    ClubTransaction.user_id == self.owner_id,
+                    ClubTransaction.event_key == f"mirror:create:{self.mirror_id}",
+                )
+            )).scalars().all()
+            mirror = await session.get(Mirror, self.mirror_id)
+            self.assertEqual(mirror.status, "active")
+            self.assertEqual(account.balance, 1000)
+            self.assertEqual(account.lifetime_earned, 1000)
+            self.assertEqual(len(transactions), 1)
+            self.assertEqual(transactions[0].mirror_id, self.mirror_id)
 
     async def test_shared_stock_and_mirror_rewards_after_completed_order(self):
         checkout_data = api.CheckoutInput(delivery_type="pickup")
