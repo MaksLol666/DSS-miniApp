@@ -331,6 +331,11 @@ async def _migrate_legacy_columns() -> None:
             except Exception as exc:
                 if "duplicate column name" not in str(exc).lower():
                     raise
+        # A user may own at most one DSS mirror, including disabled or banned mirrors.
+        await connection.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_mirror_owner_one_per_user "
+            "ON mirror_owners (user_id)"
+        ))
 
 
 async def _monthly_coupon_scheduler():
@@ -613,6 +618,14 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
         log.warning("Mirror token validation failed for user_id=%s", user["id"])
         raise HTTPException(400, "Telegram не подтвердил токен. Проверь его в BotFather.")
     async with SessionLocal() as session:
+        existing_owner_mirror = await session.scalar(
+            select(Mirror.id)
+            .join(MirrorOwner, MirrorOwner.mirror_id == Mirror.id)
+            .where(MirrorOwner.user_id == user["id"])
+            .limit(1)
+        )
+        if existing_owner_mirror:
+            raise HTTPException(409, "Ты уже создал зеркало. На одного пользователя разрешено только одно.")
         duplicate = await session.scalar(select(Mirror.id).where(
             (Mirror.telegram_bot_id == bot_info["bot_id"]) |
             (func.lower(Mirror.username) == bot_info["username"].lower())
