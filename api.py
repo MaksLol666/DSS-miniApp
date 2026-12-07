@@ -30,7 +30,8 @@ from database.db import SessionLocal, engine, init_db
 from database.models import CartClubRedemption, CartItem, CartPromo, Category, ClubAccount, ClubAchievementUnlock, ClubTaskConfig, ClubTaskProgress, ClubTitleSelection, ClubTransaction, Favorite, Order, OrderItem, OrderStatusHistory, Product, Promocode, Review, User, ClubSeason, ClubSeasonPoint, ClubSeasonReward, ClubSetting, ClubCosmetic, ClubUserCosmetic, ClubCosmeticLoadout, ClubMonthlyCoupon, SupportTicket, SupportMessage, DssIdentity, Mirror, MirrorOwner, MirrorEvent, MirrorSetting
 from image_utils import optimize_product_image
 from mirrors.security import decrypt_bot_token, encrypt_bot_token
-from mirrors.service import inspect_bot_token, remove_webhook
+from mirrors.service import configure_webhook, inspect_bot_token, remove_webhook
+from mirrors.security import verify_webhook_secret
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("dss.api")
@@ -452,6 +453,56 @@ async def health_alias():
     return {"ok": True, "app": "dss-miniapp"}
 
 
+
+async def _activate_mirror(mirror_id: int, actor_id: int, award_creation: bool = False) -> bool:
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
+        if mirror is None or mirror.status == "banned":
+            return False
+        token = decrypt_bot_token(mirror.token_encrypted)
+    try:
+        _secret, secret_hash = await configure_webhook(token, mirror_id)
+    except Exception:
+        log.warning("Mirror webhook setup failed mirror_id=%s", mirror_id)
+        async with SessionLocal() as session:
+            mirror = await session.get(Mirror, mirror_id)
+            if mirror and mirror.status != "banned":
+                mirror.status = "error"
+                mirror.last_error = "Не удалось настроить или проверить webhook Telegram."
+                await _write_mirror_event(session, mirror_id, actor_id, "activation_failed", {})
+                await session.commit()
+        return False
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
+        if mirror is None or mirror.status == "banned":
+            return False
+        mirror.webhook_secret_hash = secret_hash
+        mirror.status = "active"
+        mirror.last_error = None
+        if award_creation:
+            owner_id = await session.scalar(
+                select(MirrorOwner.user_id).where(
+                    MirrorOwner.mirror_id == mirror_id, MirrorOwner.role == "owner"
+                ).limit(1)
+            )
+            settings = await _mirror_settings(session)
+            reward = max(0, int(settings["creation_reward"]))
+            if owner_id is not None and reward:
+                earned = await _award_club_dcp(
+                    session,
+                    int(owner_id),
+                    reward,
+                    f"mirror:create:{mirror_id}",
+                    f"Награда за успешное подключение DSS MIRRORS @{mirror.username}",
+                    mirror_id=mirror_id,
+                )
+                if earned:
+                    log.info("Mirror creation reward credited mirror_id=%s owner_id=%s amount=%s", mirror_id, owner_id, earned)
+        await _write_mirror_event(session, mirror_id, actor_id, "activated", {"username": mirror.username})
+        await session.commit()
+    return True
+
+
 @app.get("/api/mirrors")
 async def mirrors_list(user: dict = Depends(current_user)):
     async with SessionLocal() as session:
@@ -537,13 +588,17 @@ async def mirror_create(data: MirrorCreateInput, user: dict = Depends(current_us
             "username": bot_info["username"],
             "telegram_bot_id": bot_info["bot_id"],
         })
+        mirror_id = mirror.id
         await session.commit()
+    activated = await _activate_mirror(mirror_id, user["id"], award_creation=True)
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
         return {
-            "id": mirror.id,
-            "username": mirror.username,
-            "first_name": mirror.first_name,
-            "status": mirror.status,
-            "message": "Бот проверен и сохранён. Ожидается настройка webhook и активация.",
+            "id": mirror_id,
+            "username": mirror.username if mirror else bot_info["username"],
+            "first_name": mirror.first_name if mirror else bot_info["first_name"],
+            "status": mirror.status if mirror else "error",
+            "message": "Зеркало успешно подключено." if activated else "Бот проверен, но webhook не удалось активировать. Повтори активацию позже.",
         }
 
 
@@ -584,6 +639,32 @@ async def admin_mirror_settings_update(data: MirrorSettingsInput, user: dict = D
     return {"ok": True, **data.model_dump()}
 
 
+
+@app.post("/api/telegram/webhook/{mirror_id}")
+async def mirror_telegram_webhook(
+    mirror_id: int,
+    request: Request,
+    secret: str = Header(default="", alias="X-Telegram-Bot-Api-Secret-Token"),
+):
+    async with SessionLocal() as session:
+        mirror = await session.get(Mirror, mirror_id)
+        if mirror is None or mirror.status != "active":
+            raise HTTPException(404, "Mirror webhook is not active.")
+        expected_hash = mirror.webhook_secret_hash
+    if not verify_webhook_secret(secret, expected_hash):
+        raise HTTPException(403, "Invalid webhook secret.")
+    try:
+        payload = await request.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid Telegram update payload")
+        from mirrors.runtime import handle_mirror_update
+        await handle_mirror_update(mirror_id, payload)
+    except Exception:
+        log.exception("Mirror webhook update failed mirror_id=%s", mirror_id)
+        raise HTTPException(500, "Mirror update processing failed.")
+    return {"ok": True}
+
+
 @app.get("/api/admin/mirrors")
 async def admin_mirrors_list(user: dict = Depends(admin_user)):
     async with SessionLocal() as session:
@@ -618,9 +699,11 @@ async def owner_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dic
             raise HTTPException(404, "Зеркало не найдено.")
         if mirror.status == "banned":
             raise HTTPException(403, "Зеркало заблокировано администратором.")
-        if status == "pending" and mirror.status == "disabled":
-            # A user may request reactivation, but only the webhook verifier can mark it active.
+        if status == "pending" and mirror.status in {"disabled", "error"}:
             mirror.status = "pending"
+            await _write_mirror_event(session, mirror.id, user["id"], "owner_reactivation_requested", {})
+            await session.commit()
+            should_activate = True
         elif status == "disabled":
             if mirror.status == "active":
                 token = decrypt_bot_token(mirror.token_encrypted)
@@ -628,10 +711,25 @@ async def owner_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dic
                     await remove_webhook(token)
                 except Exception:
                     log.warning("Could not remove webhook for mirror_id=%s", mirror.id)
+                try:
+                    from mirrors.runtime import shutdown_mirror_runtime
+                    await shutdown_mirror_runtime(mirror.id)
+                except Exception:
+                    pass
             mirror.status = "disabled"
-        await _write_mirror_event(session, mirror.id, user["id"], "owner_status_changed", {"status": mirror.status})
-        await session.commit()
-        return {"ok": True, "id": mirror.id, "status": mirror.status}
+            await _write_mirror_event(session, mirror.id, user["id"], "owner_status_changed", {"status": "disabled"})
+            await session.commit()
+            should_activate = False
+        else:
+            should_activate = False
+        if mirror.status == "banned":
+            raise HTTPException(403, "Зеркало заблокировано администратором.")
+        current_id = mirror.id
+    if should_activate:
+        await _activate_mirror(current_id, user["id"], award_creation=False)
+    async with SessionLocal() as session:
+        updated = await session.get(Mirror, current_id)
+        return {"ok": True, "id": current_id, "status": updated.status if updated else "error"}
 
 
 @app.post("/api/admin/mirrors/{mirror_id}/status")
@@ -649,11 +747,20 @@ async def admin_mirror_status(mirror_id: int, data: MirrorStatusInput, user: dic
                 await remove_webhook(token)
             except Exception:
                 log.warning("Could not remove webhook for mirror_id=%s", mirror.id)
+            try:
+                from mirrors.runtime import shutdown_mirror_runtime
+                await shutdown_mirror_runtime(mirror.id)
+            except Exception:
+                pass
         mirror.status = status
         mirror.last_error = None
         await _write_mirror_event(session, mirror.id, user["id"], "admin_status_changed", {"status": status})
         await session.commit()
-        return {"ok": True, "id": mirror.id, "status": mirror.status}
+    if status == "pending":
+        await _activate_mirror(mirror_id, user["id"], award_creation=False)
+    async with SessionLocal() as session:
+        updated = await session.get(Mirror, mirror_id)
+        return {"ok": True, "id": mirror_id, "status": updated.status if updated else "error"}
 
 
 
@@ -1411,7 +1518,14 @@ async def checkout(data: CheckoutInput, user: dict = Depends(current_user)):
     item_text = "\n".join(f"• {item['brand']} — {item['flavor']} × {item['quantity']} — {int(item['price'])} ₽/шт." for item in items)
     receive = "Самовывоз" if data.delivery_type == "pickup" else f"СДЭК: {data.delivery_name}, {data.delivery_phone}, {data.delivery_address} (+{DELIVERY_PRICE} ₽)"
     notice = f"🆕 Новый заказ DSS-{order.id:06d}\nПользователь: {username or user['id']} (ID {user['id']})\n\n{item_text}\n\nСумма товаров: {int(totals['subtotal'])} ₽\nСкидка: {totals['percent_discount']}% и {int(totals['fixed_discount'])} ₽\nСкидка DSS CLUB: {int(club_discount)} ₽ ({dcp_spent} DCP)\nПолучение: {receive}\nПромокоды: {', '.join(codes) if codes else 'нет'}\nК оплате: {int(final)} ₽\n\nОткрой /admin в боте, чтобы обработать заказ."
-    await bot.notify_admin(notice, order.id)
+    if user.get("mirror_id") is not None:
+        try:
+            from mirrors.runtime import send_mirror_admin
+            await send_mirror_admin(user["mirror_id"], notice, order.id)
+        except Exception:
+            log.warning("Could not notify mirror owner mirror_id=%s order_id=%s", user["mirror_id"], order.id)
+    else:
+        await bot.notify_admin(notice, order.id)
     return {"id": order.id, "order_number": f"DSS-{order.id:06d}", "total": float(order.total), "status": order.status, "delivery_type": order.delivery_type,
         "delivery_name": order.delivery_name, "delivery_phone": order.delivery_phone, "delivery_address": order.delivery_address,
         "created_at": order.created_at.isoformat() if order.created_at else "", "items": items, "delivery_price": delivery_price,
@@ -3322,7 +3436,7 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
                 club_economy = (await _club_config(session)).get("economy", {})
                 order_dcp = int(club_economy.get("order_dcp", 100))
                 order_sp = int(club_economy.get("order_sp", 10))
-                earned = await _award_club_dcp(session, buyer.id, order_dcp, f"order:{order.id}:completed", "Завершённый заказ")
+                earned = await _award_club_dcp(session, buyer.id, order_dcp, f"order:{order.id}:completed", "Завершённый заказ", mirror_id=order.mirror_id)
                 season_earned = await _award_season_points(session, buyer.id, order_sp, f"season:order:{order.id}", "Завершённый заказ")
                 if earned:
                     notifications.append((buyer.id, f"💜 DSS CLUB: +{earned} DCP за завершённый заказ."))
@@ -3335,7 +3449,7 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
                 )
                 buyer.first_purchase_done = True
                 if first_purchase_claim.rowcount == 1:
-                    first_bonus = await _award_club_dcp(session, buyer.id, int(club_economy.get("first_order_dcp", 200)), f"user:{buyer.id}:first-order", "Бонус за первую покупку")
+                    first_bonus = await _award_club_dcp(session, buyer.id, int(club_economy.get("first_order_dcp", 200)), f"user:{buyer.id}:first-order", "Бонус за первую покупку", mirror_id=order.mirror_id)
                     if first_bonus:
                         notifications.append((buyer.id, f"🎉 DSS CLUB: +{first_bonus} DCP за первую покупку!"))
                     if buyer.referrer_id:
