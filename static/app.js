@@ -1058,7 +1058,7 @@ document.addEventListener('submit', async event => {
       form.reset();
       state.mirrorData=await api('/api/mirrors');
       render();
-      toast(result.status === 'active' ? 'Зеркало @'+result.username+' подключено. Награда начислена.' : 'Бот @'+result.username+' сохранён, но webhook не активирован. Можно повторить подключение.');
+      toast(result.status === 'active' ? 'Зеркало @'+result.username+' подключено. Награда: '+Number(result.creation_reward || 0).toLocaleString('ru-RU')+' DCP.' : 'Бот @'+result.username+' сохранён, но webhook не активирован. Можно повторить подключение.');
     }
     else if(form.id==='mirror-settings-form'){
       const payload={enabled:String(data.get('enabled'))==='true',min_rank:String(data.get('min_rank')||'PREMIUM'),creation_reward:Number(data.get('creation_reward')||0),order_reward:Number(data.get('order_reward')||0)};
