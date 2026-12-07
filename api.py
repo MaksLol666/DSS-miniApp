@@ -3414,6 +3414,33 @@ async def _create_promo(session, owner_id: int, kind: str, amount: float, max_us
 ORDER_STATUS_LABELS = {"accepted": "Принят", "assembling": "В сборке", "assembled": "Собран", "in_transit": "В пути", "completed": "Выполнен", "rejected": "Отклонён"}
 
 
+
+async def _award_mirror_partner_dcp(session, order: Order) -> tuple[int | None, int]:
+    if order.mirror_id is None:
+        return None, 0
+    owner_id = await session.scalar(
+        select(MirrorOwner.user_id).where(
+            MirrorOwner.mirror_id == order.mirror_id, MirrorOwner.role == "owner"
+        ).limit(1)
+    )
+    if owner_id is None or int(owner_id) == int(order.user_id):
+        return int(owner_id) if owner_id is not None else None, 0
+    reward_setting = await session.get(MirrorSetting, "order_reward")
+    reward = max(0, int(reward_setting.value if reward_setting else "50"))
+    mirror = await session.get(Mirror, order.mirror_id)
+    if reward <= 0 or mirror is None:
+        return int(owner_id), 0
+    earned = await _award_club_dcp(
+        session,
+        int(owner_id),
+        reward,
+        f"mirror:order:{order.mirror_id}:{order.id}:owner_reward",
+        f"Партнёрская награда за заказ DSS-{order.id:06d} в зеркале @{mirror.username}",
+        mirror_id=order.mirror_id,
+    )
+    return int(owner_id), earned
+
+
 async def _set_order_status(order_id: int, new_status: str, actor_id: int | None = None, expected_mirror_id: int | None = None, enforce_mirror_scope: bool = False) -> dict:
     if new_status not in ORDER_STATUS_LABELS:
         raise HTTPException(400, "Неизвестный статус заказа.")
@@ -3566,25 +3593,9 @@ async def _set_order_status(order_id: int, new_status: str, actor_id: int | None
                             if milestone_code:
                                 notifications.append((ref_id, f"🏆 Уже {referral_count} купивших рефералов! Промокод на −{REFERRAL_MILESTONE_DISCOUNT}%: {milestone_code}"))
                 await session.flush()
-                if order.mirror_id is not None:
-                    mirror_owner_id = await session.scalar(
-                        select(MirrorOwner.user_id).where(
-                            MirrorOwner.mirror_id == order.mirror_id, MirrorOwner.role == "owner"
-                        ).limit(1)
-                    )
-                    if mirror_owner_id is not None and int(mirror_owner_id) != int(order.user_id):
-                        reward_setting = await session.get(MirrorSetting, "order_reward")
-                        partner_reward = max(0, int(reward_setting.value if reward_setting else "50"))
-                        owner_earned = await _award_club_dcp(
-                            session,
-                            int(mirror_owner_id),
-                            partner_reward,
-                            f"mirror:order:{order.mirror_id}:{order.id}:owner_reward",
-                            f"Партнёрская награда за заказ DSS-{order.id:06d} в зеркале @{(await session.get(Mirror, order.mirror_id)).username}",
-                            mirror_id=order.mirror_id,
-                        )
-                        if owner_earned:
-                            notifications.append((int(mirror_owner_id), f"💜 DSS MIRRORS: +{owner_earned} DCP за завершённый заказ другого покупателя в твоём зеркале."))
+                mirror_owner_id, owner_earned = await _award_mirror_partner_dcp(session, order)
+                if owner_earned and mirror_owner_id is not None:
+                    notifications.append((mirror_owner_id, f"💜 DSS MIRRORS: +{owner_earned} DCP за завершённый заказ другого покупателя в твоём зеркале."))
                 notifications.extend((buyer.id, msg) for msg in await _sync_club_activity(session, buyer.id))
                 if buyer.referrer_id:
                     notifications.extend((buyer.referrer_id, msg) for msg in await _sync_club_activity(session, buyer.referrer_id))
