@@ -81,7 +81,7 @@ class MirrorOrderFlowTests(unittest.IsolatedAsyncioTestCase):
         await api.checkout(api.CheckoutInput(delivery_type="pickup"), {
             "id": self.buyer_id, "username": "mirror-buyer", "mirror_id": self.mirror_id,
         })
-        central_notify = self.checkout_patches[6].new
+        central_notify = self.checkout_patches[7].new
         central_notify.assert_awaited_once()
         args = central_notify.await_args.args
         self.assertIn("/orders в основном DSS-боте", args[0])
