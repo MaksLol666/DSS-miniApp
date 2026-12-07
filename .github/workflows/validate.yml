@@ -67,7 +67,7 @@ jobs:
           from sqlalchemy import select, func
           from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
           import api
-          from database.models import Base, User, ClubAccount, ClubTransaction
+          from database.models import Base, User, ClubAccount, ClubTransaction, Mirror, MirrorOwner, MirrorSetting, Order
 
           async def main():
               engine = create_async_engine("sqlite+aiosqlite:///:memory:")
@@ -90,6 +90,36 @@ jobs:
                   )).scalar_one()
                   assert account.balance == 125 and account.lifetime_earned == 125
                   assert transactions == 1
+
+              async with sessions() as session:
+                  owner = User(id=987654322, username="mirror-owner")
+                  buyer = User(id=987654323, username="mirror-buyer")
+                  mirror = Mirror(telegram_bot_id=9876543210, username="ci_mirror_bot", token_encrypted="ci-encrypted")
+                  session.add_all([owner, buyer, mirror])
+                  await session.flush()
+                  session.add_all([
+                      MirrorOwner(mirror_id=mirror.id, user_id=owner.id, role="owner"),
+                      MirrorSetting(key="order_reward", value="50"),
+                  ])
+                  order = Order(id=987650001, user_id=buyer.id, mirror_id=mirror.id, total=250, status="completed")
+                  session.add(order)
+                  await session.flush()
+                  owner_id, partner_reward = await api._award_mirror_partner_dcp(session, order)
+                  assert owner_id == owner.id and partner_reward == 50
+                  await session.commit()
+                  mirror_id = mirror.id
+              async with sessions() as session:
+                  order = await session.get(Order, 987650001)
+                  owner_id, duplicate_reward = await api._award_mirror_partner_dcp(session, order)
+                  assert owner_id == 987654322 and duplicate_reward == 0
+                  self_order = Order(id=987650002, user_id=987654322, mirror_id=mirror_id, total=250, status="completed")
+                  owner_id, self_reward = await api._award_mirror_partner_dcp(session, self_order)
+                  assert owner_id == 987654322 and self_reward == 0
+                  account = await session.get(ClubAccount, 987654322)
+                  tx = (await session.execute(
+                      select(ClubTransaction).where(ClubTransaction.event_key == f"mirror:order:{mirror_id}:987650001:owner_reward")
+                  )).scalar_one()
+                  assert account.balance == 50 and tx.mirror_id == mirror_id
               await engine.dispose()
 
           asyncio.run(main())
@@ -111,6 +141,8 @@ jobs:
                   db.DB_URL = url
                   db.engine = create_async_engine(url, connect_args={"timeout": 30})
                   async with db.engine.begin() as connection:
+                      await connection.exec_driver_sql("CREATE TABLE promocodes (code VARCHAR(16) PRIMARY KEY)")
+                      await connection.exec_driver_sql("INSERT INTO promocodes (code) VALUES ('LEGACY')")
                       await connection.exec_driver_sql("""
                           CREATE TABLE cart_items (
                               id INTEGER PRIMARY KEY,
@@ -123,12 +155,36 @@ jobs:
                       await connection.exec_driver_sql(
                           "INSERT INTO cart_items (id, user_id, product_id, quantity) VALUES (1, 123, 7, 2), (2, 123, 7, 3)"
                       )
+                      await connection.exec_driver_sql("""
+                          CREATE TABLE cart_promos (
+                              id INTEGER PRIMARY KEY,
+                              user_id BIGINT NOT NULL,
+                              code VARCHAR(16) NOT NULL,
+                              created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                              UNIQUE(user_id, code)
+                          )
+                      """)
+                      await connection.exec_driver_sql("INSERT INTO cart_promos (id, user_id, code) VALUES (1, 123, 'LEGACY')")
+                      await connection.exec_driver_sql("""
+                          CREATE TABLE cart_club_redemptions (
+                              user_id BIGINT PRIMARY KEY,
+                              points INTEGER NOT NULL DEFAULT 0,
+                              updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+                          )
+                      """)
+                      await connection.exec_driver_sql("INSERT INTO cart_club_redemptions (user_id, points) VALUES (123, 500)")
                   await db.init_db()
                   async with db.engine.connect() as connection:
                       rows = (await connection.execute(text(
                           "SELECT user_id, product_id, quantity FROM cart_items"
                       ))).all()
                       assert rows == [(123, 7, 5)], rows
+                      promo_rows = (await connection.execute(text("SELECT user_id, mirror_id, code FROM cart_promos"))).all()
+                      assert promo_rows == [(123, None, "LEGACY")], promo_rows
+                      redemption_rows = (await connection.execute(text("SELECT user_id, mirror_id, points FROM cart_club_redemptions"))).all()
+                      assert redemption_rows == [(123, None, 500)], redemption_rows
+                      redemption_cols = (await connection.exec_driver_sql("PRAGMA table_info(cart_club_redemptions)")).fetchall()
+                      assert any(row[1] == "id" and row[5] == 1 for row in redemption_cols), redemption_cols
                       indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_items)")).fetchall()
                       assert any(row[1] == "uq_cart_items_user_mirror_product" for row in indexes), indexes
                       promo_indexes = (await connection.exec_driver_sql("PRAGMA index_list(cart_promos)")).fetchall()
