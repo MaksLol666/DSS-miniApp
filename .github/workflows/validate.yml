@@ -24,7 +24,7 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m compileall -q api.py bot.py main.py config.py database mirrors
       - run: node --check static/app.js
-      - run: python -c "import api; assert any(getattr(r, 'path', None) == '/api/health' for r in api.app.routes); assert any(getattr(r, 'path', None) == '/' for r in api.app.routes); print('API import and route checks passed')"
+      - run: python -c "import api; from config import DB_URL; paths={getattr(r, 'path', None) for r in api.app.routes}; assert DB_URL.startswith('sqlite+'); assert {'/api/health', '/', '/api/mirrors', '/api/admin/mirrors/settings', '/api/admin/mirrors'} <= paths; print('SQLite-only API and DSS MIRRORS route checks passed')"
       - name: Test DSS promo and club discount calculations
         run: |
           python - <<'PY'
